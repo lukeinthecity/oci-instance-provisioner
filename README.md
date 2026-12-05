@@ -49,6 +49,21 @@ the instant it succeeds.
    ```
    Verify it works: `oci os ns get` should return your tenancy namespace.
 3. **An SSH public key** (`.pub`) to inject into the instance. Generate one with `ssh-keygen` if needed.
+4. **A home-region target.** Oracle requires Always Free compute instances to be created in
+   your tenancy's **home region** — an A1 launch in any other region can never succeed on the
+   free tier. Your `Region`, subnet, image, and Availability Domains must all be in the home
+   region. Find it with `oci iam region-subscription list` (the home region is flagged in the
+   output).
+5. **IAM policies, if your user is not a tenancy administrator.** Your group needs these
+   policy statements (see Oracle's
+   [common policies](https://docs.oracle.com/en-us/iaas/Content/Identity/Concepts/commonpolicies.htm)):
+   - `Allow group <your-group> to manage instance-family in compartment <compartment>`
+   - `Allow group <your-group> to use virtual-network-family in compartment <compartment>`
+   - `Allow group <your-group> to use volume-family in compartment <compartment>`
+   - `Allow group <your-group> to read app-catalog-listing in tenancy`
+
+   Without them, launches fail with `NotAuthorized`, and the script aborts — it treats
+   authorization failures as permanent rather than retrying them.
 
 ## Setup
 
@@ -70,7 +85,7 @@ notepad .\config.json
 |----------------------|:--------:|-----------------------------------------------------------------------------|------------------|
 | `CompartmentId`      | ✅       | OCID of the compartment to launch into (often your root tenancy OCID).      | Console → Identity → Compartments, or `oci iam compartment list` |
 | `SubnetId`           | ✅       | OCID of the subnet for the instance's VNIC.                                 | Console → Networking → VCN → Subnets |
-| `ImageId`            | ✅       | OCID of the OS image (e.g. an aarch64 Ubuntu/Oracle Linux build).           | `oci compute image list --compartment-id <id> --shape VM.Standard.A1.Flex` |
+| `ImageId`            | ✅       | OCID of the OS image (e.g. an aarch64 Ubuntu/Oracle Linux build). Platform images roll off the list — only the three most recent versions of each distribution are listed — so re-run the lookup and refresh this value periodically; a pinned OCID quietly ages into an old build. | `oci compute image list --compartment-id <id> --shape VM.Standard.A1.Flex` |
 | `AvailabilityDomain` | ✅       | **Full** AD name(s) incl. the tenancy prefix (e.g. `Uocm:US-ASHBURN-AD-1`) — bare `US-ASHBURN-AD-1` is rejected. A **single string** polls one AD; a **JSON array** sweeps several each cycle (see below). | `oci iam availability-domain list --compartment-id <id> --query "data[].name" --raw-output` |
 | `SshKeyPath`         | ✅       | Local path to your **public** key (`.pub`). Any absolute path works — it needn't be under your user profile. | e.g. `C:\Users\you\.ssh\id_ed25519.pub` |
 | `NtfyTopic`          | ✅       | A unique ntfy.sh topic string. Subscribe to it in the ntfy app first.       | You pick it — make it long/random so it stays private |
@@ -329,7 +344,7 @@ Where the project has been and where it's going, roughly highest-value first. Ev
 
 **Planned**
 
-- [ ] **Cross-region rotation** — sweep multiple regions, not just multiple ADs within one.
+- [ ] **Cross-region rotation** — sweep multiple regions, not just multiple ADs within one. Paid capacity only: Always Free A1 instances must be created in the home region, so this can never apply to the free tier.
 - [ ] **Cross-platform** — a `pwsh` + cron path so Linux/macOS users can run it too.
 - [ ] **Pester** — optionally migrate the integration suite to Pester.
 - [ ] **Docs polish** — an asciinema clip or screenshot of a successful run.
