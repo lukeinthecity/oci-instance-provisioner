@@ -27,6 +27,10 @@ id_ed25519
 .oci/
 .ssh/
 
+# A dedicated secrets folder, for setups that keep API keys and CLI config in
+# one named place next to the script rather than inside .oci/ or .ssh/.
+secrets/
+
 # ------------------------------------------------------------------
 # Local AI-agent state & scratch notes — machine-specific, never ship.
 # (Shared agent context lives in the tracked AGENTS.md instead.)
