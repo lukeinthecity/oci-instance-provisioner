@@ -254,9 +254,16 @@ own live tenancy — treat as a documented risk to design around, not a confirme
   requires a stop, take a boot volume backup first and be prepared to terminate + recreate rather
   than stop/start, and accept that a recreate means re-fighting for capacity.
 - **Genuinely idle instances can be reclaimed.** Oracle's Always Free reclamation policy flags
-  compute instances that stay near-zero on CPU, network, and memory utilization for an extended
-  period (thresholds aren't published precisely and can change — verify against Oracle's current
-  docs rather than trusting a fixed number here). The community's low-effort mitigation is a
+  compute instances that stay near-idle on CPU, network, and memory utilization. The thresholds
+  were unpublished when this was first written; Oracle has since published them exactly (the
+  Always Free Resources page): an instance counts as idle when, over a 7-day period, its
+  95th-percentile CPU utilization is under 20%, network utilization is under 20%, and memory
+  utilization is under 20% (the memory criterion applies to A1 shapes only). Measured against
+  those numbers, the mitigation described below is weaker than it looks: a 120-second burst
+  every 6 hours covers about 0.6% of the samples in a 7-day window, so it cannot lift a
+  95th percentile, and it does nothing for the network or memory criteria at all. Treat the
+  keep-alive as unproven against the published criteria, not as a guarantee. The community's
+  low-effort mitigation is a
   periodic "dummy load" cron job on the instance that keeps utilization signals non-zero. Gen 1
   now ships this: a cloud-init `write_files` cron job is baked into the launch's `user_data`
   (`AntiIdleKeepAlive`, on by default, `--metadata` on the `oci compute instance launch` call)
