@@ -419,11 +419,41 @@ while (-not $launched) {
                         # the same array instead of splatted separately.
                         $GetArgs = @('compute', 'instance', 'get', '--instance-id', $instanceOcid)
                         if ($Region) { $GetArgs += @('--region', $Region) }
-                        $GetArgs += @('--wait-for-state', 'RUNNING', '--max-wait-seconds', $WaitTimeoutSeconds)
-                        & {
-                            $ErrorActionPreference = 'Continue'
-                            & oci @GetArgs 2>&1 | ForEach-Object { "$_" }
-                        } | Out-Null
+
+                        # Poll 'instance get' until the instance reports RUNNING or the timeout
+                        # runs out. 'instance get' has NO --wait-for-state option in current OCI
+                        # CLI versions — the waiter flags exist on 'launch', not on 'get' — so
+                        # passing them to 'get' makes the CLI reject the call with a usage error.
+                        # The previous code did exactly that, then discarded the output without
+                        # checking the exit code, so the wait silently never happened. (Moving
+                        # the waiter onto 'launch' instead is not the fix here: a waiter timeout
+                        # there exits non-zero, and the launch success gate above reads a
+                        # non-zero exit as a FAILED launch and retries — which could provision a
+                        # second instance.) So poll explicitly: check the exit code on every
+                        # call, and read 'lifecycle-state' out of the JSON as text (regex, not a
+                        # JMESPath --query — the same native-exe quote-stripping trap as the
+                        # VNIC lookup below).
+                        $waitDeadline   = (Get-Date).AddSeconds($WaitTimeoutSeconds)
+                        $lifecycleState = ''
+                        while ($true) {
+                            $getOut = & {
+                                $ErrorActionPreference = 'Continue'
+                                & oci @GetArgs 2>&1 | ForEach-Object { "$_" }
+                            } | Out-String
+                            if ($LASTEXITCODE -ne 0) {
+                                throw "oci compute instance get failed while waiting for RUNNING (exit code $LASTEXITCODE): $($getOut.Trim())"
+                            }
+                            $lifecycleState = [regex]::Match($getOut, '"lifecycle-state"\s*:\s*"([^"]+)"').Groups[1].Value
+                            if ($lifecycleState -eq 'RUNNING') {
+                                Write-Log -Path $LogPath -Level INFO -Message "Instance $instanceOcid is RUNNING."
+                                break
+                            }
+                            if ((Get-Date) -ge $waitDeadline) {
+                                Write-Log -Path $LogPath -Level WARN -Message "Still '$lifecycleState' after ${WaitTimeoutSeconds}s of waiting; continuing to the IP lookup anyway (the instance is provisioned)."
+                                break
+                            }
+                            Start-Sleep -Seconds 15
+                        }
 
                         # Resolve the public IP from the primary VNIC. Deliberately avoid a
                         # JMESPath --query here: its inner quotes (data[0]."public-ip") would be

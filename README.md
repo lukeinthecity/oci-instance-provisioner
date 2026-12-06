@@ -340,7 +340,7 @@ Where the project has been and where it's going, roughly highest-value first. Ev
 - [x] **Multi-AD fallback** — `AvailabilityDomain` takes a list and the loop sweeps every AD each cycle; `Region` can be pinned.
 - [x] **Anti-idle keep-alive** — cloud-init cron baked into the launch so Oracle's idle-instance reclamation never sees a genuinely idle box (opt-out via `AntiIdleKeepAlive: false`).
 - [x] **v1.0.0** — first tagged release.
-- [x] **Wait-for-RUNNING** — optional `--wait-for-state RUNNING` + public IP surfaced in the log and the ntfy push (opt-in via `WaitForRunning: true`).
+- [x] **Wait-for-RUNNING** — optional wait for RUNNING (polls `instance get` state) + public IP surfaced in the log and the ntfy push (opt-in via `WaitForRunning: true`).
 
 **Planned**
 
