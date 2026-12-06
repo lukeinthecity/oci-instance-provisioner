@@ -152,10 +152,10 @@ exit /b 0
 }
 function New-WaitForRunningOci([string]$Dir) {
     # Branches on subcommand: 'list-vnics' returns a VNIC with a public IP, 'instance get'
-    # (the --wait-for-state call) reports RUNNING, and anything else (the launch) returns the
-    # instance OCID. Lets the WaitForRunning path be exercised end-to-end with no Oracle and
-    # no real waiting. Records args with a SPACE before '>>': a trailing numeric argument
-    # (--max-wait-seconds 600) would otherwise make cmd parse '600>>file' as an file-descriptor
+    # (the state poll) reports RUNNING on the first call, and anything else (the launch)
+    # returns the instance OCID. Lets the WaitForRunning path be exercised end-to-end with
+    # no Oracle and no real waiting. Records args with a SPACE before '>>': a trailing
+    # numeric argument would otherwise make cmd parse '600>>file' as a file-descriptor
     # redirect and silently drop the line - see the space-before-'>>' fix applied above.
     @'
 @echo off
@@ -400,7 +400,8 @@ try {
     Assert ($r.Out -match 'Wait-for-RUNNING: enabled')            "logs wait-for-RUNNING as enabled"
     Assert ($r.Out -match 'Instance secured')                     "secured an instance"
     Assert ($ociArgs -match 'instance get')                       "queried instance get"
-    Assert ($ociArgs -match '--wait-for-state RUNNING')           "waited for the instance to reach RUNNING"
+    Assert ($ociArgs -notmatch '--wait-for-state')                "did NOT pass waiter flags to instance get (unsupported there)"
+    Assert ($r.Out -match 'is RUNNING')                           "polled instance get until it reported RUNNING"
     Assert ($ociArgs -match 'list-vnics')                         "queried the VNIC for the public IP"
     Assert ($r.Out -match 'Public IP: 203\.0\.113\.42')           "surfaced the public IP in the log"
     Assert ($r.Out -match 'notification failed')                  "ntfy still attempted (best-effort) despite closed port"
