@@ -90,8 +90,11 @@ pass. Preserve them:
     with the exit code checked each time — `get` has no `--wait-for-state` option in current
     CLI versions; those waiter flags exist only on `launch`, and passing them to `get` is a
     usage error) and `oci compute instance list-vnics`
-    resolve the public IP (regexed out of the VNIC JSON, not via a JMESPath `--query` — its
-    inner quotes would hit the same stripping trap as #9). Splatting a second array (e.g.
+    resolves the public IP (regexed out of the VNIC JSON, not via a JMESPath `--query` — its
+    inner quotes would hit the same stripping trap as #9). A failed poll is transient: it is
+    logged as a WARN and polling continues until the deadline — never a `throw`, which would
+    skip the IP lookup. `TERMINATING`/`TERMINATED` (OCI has no ERROR state) stop the wait at
+    once, are reported as terminal rather than as a timeout, and skip the IP lookup. Splatting a second array (e.g.
     `@regionArgs`) into the MIDDLE of a native call silently drops everything after it, so
     `--region` is folded into one full array (`$GetArgs`/`$VnicArgs`) and splatted once — same
     shape as `$LaunchArgs`. The whole wait/IP block has its OWN inner `try/catch`: without it, an
