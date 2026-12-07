@@ -400,9 +400,24 @@ while (-not $launched) {
             Write-Log -Path $LogPath -Level SUCCESS -Message '================================================================'
             Write-Log -Path $LogPath -Level INFO    -Message $Response.Trim()
 
+            # Write the idempotency marker NOW, before the optional wait below. The marker is
+            # the only guard against a second launch (see the idempotency gate above), and the
+            # wait can run for up to WaitTimeoutSeconds - if the process died in that window
+            # (reboot, Scheduled Task stop, Ctrl-C) with the marker not yet written, the next
+            # start would find no marker and provision a SECOND instance.
+            try {
+                Set-Content -LiteralPath $SuccessMarkerPath -Encoding UTF8 -Value @"
+Provisioned at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
+$($Response.Trim())
+"@
+            }
+            catch {
+                Write-Log -Path $LogPath -Level WARN -Message "Could not write success marker '$SuccessMarkerPath': $($_.Exception.Message)"
+            }
+
             # Optionally wait for RUNNING and resolve the public IP. Best-effort: the instance is
             # already provisioned at this point, so a wait/lookup hiccup must NOT undo the success
-            # logged above or block the marker/notification that follow.
+            # logged above or block the notification that follows.
             $publicIp = $null
             if ($WaitForRunning) {
                 try {
@@ -419,11 +434,41 @@ while (-not $launched) {
                         # the same array instead of splatted separately.
                         $GetArgs = @('compute', 'instance', 'get', '--instance-id', $instanceOcid)
                         if ($Region) { $GetArgs += @('--region', $Region) }
-                        $GetArgs += @('--wait-for-state', 'RUNNING', '--max-wait-seconds', $WaitTimeoutSeconds)
-                        & {
-                            $ErrorActionPreference = 'Continue'
-                            & oci @GetArgs 2>&1 | ForEach-Object { "$_" }
-                        } | Out-Null
+
+                        # Poll 'instance get' until the instance reports RUNNING or the timeout
+                        # runs out. 'instance get' has NO --wait-for-state option in current OCI
+                        # CLI versions — the waiter flags exist on 'launch', not on 'get' — so
+                        # passing them to 'get' makes the CLI reject the call with a usage error.
+                        # The previous code did exactly that, then discarded the output without
+                        # checking the exit code, so the wait silently never happened. (Moving
+                        # the waiter onto 'launch' instead is not the fix here: a waiter timeout
+                        # there exits non-zero, and the launch success gate above reads a
+                        # non-zero exit as a FAILED launch and retries — which could provision a
+                        # second instance.) So poll explicitly: check the exit code on every
+                        # call, and read 'lifecycle-state' out of the JSON as text (regex, not a
+                        # JMESPath --query — the same native-exe quote-stripping trap as the
+                        # VNIC lookup below).
+                        $waitDeadline   = (Get-Date).AddSeconds($WaitTimeoutSeconds)
+                        $lifecycleState = ''
+                        while ($true) {
+                            $getOut = & {
+                                $ErrorActionPreference = 'Continue'
+                                & oci @GetArgs 2>&1 | ForEach-Object { "$_" }
+                            } | Out-String
+                            if ($LASTEXITCODE -ne 0) {
+                                throw "oci compute instance get failed while waiting for RUNNING (exit code $LASTEXITCODE): $($getOut.Trim())"
+                            }
+                            $lifecycleState = [regex]::Match($getOut, '"lifecycle-state"\s*:\s*"([^"]+)"').Groups[1].Value
+                            if ($lifecycleState -eq 'RUNNING') {
+                                Write-Log -Path $LogPath -Level INFO -Message "Instance $instanceOcid is RUNNING."
+                                break
+                            }
+                            if ((Get-Date) -ge $waitDeadline) {
+                                Write-Log -Path $LogPath -Level WARN -Message "Still '$lifecycleState' after ${WaitTimeoutSeconds}s of waiting; continuing to the IP lookup anyway (the instance is provisioned)."
+                                break
+                            }
+                            Start-Sleep -Seconds 15
+                        }
 
                         # Resolve the public IP from the primary VNIC. Deliberately avoid a
                         # JMESPath --query here: its inner quotes (data[0]."public-ip") would be
@@ -435,26 +480,25 @@ while (-not $launched) {
                             $ErrorActionPreference = 'Continue'
                             & oci @VnicArgs 2>&1 | ForEach-Object { "$_" }
                         } | Out-String
-                        $publicIp = [regex]::Match($vnicOut, '"public-ip"\s*:\s*"([0-9.]+)"').Groups[1].Value
+                        $vnicExitCode = $LASTEXITCODE
+                        if ($vnicExitCode -ne 0) {
+                            # Check the exit code and surface the CLI's own error text - the
+                            # same unchecked-call pattern the state poll above was fixed for.
+                            # Still best-effort: the instance is already provisioned, so a
+                            # failed lookup warns here instead of throwing.
+                            Write-Log -Path $LogPath -Level WARN -Message "oci compute instance list-vnics failed (exit code $vnicExitCode): $($vnicOut.Trim())"
+                        }
+                        else {
+                            $publicIp = [regex]::Match($vnicOut, '"public-ip"\s*:\s*"([0-9.]+)"').Groups[1].Value
+                        }
 
                         if ($publicIp) { Write-Log -Path $LogPath -Level SUCCESS -Message "Public IP: $publicIp" }
-                        else { Write-Log -Path $LogPath -Level WARN -Message "Instance is up, but its public IP could not be resolved yet - check the OCI console." }
+                        elseif ($vnicExitCode -eq 0) { Write-Log -Path $LogPath -Level WARN -Message "Instance is up, but its public IP could not be resolved yet - check the OCI console." }
                     }
                 }
                 catch {
                     Write-Log -Path $LogPath -Level WARN -Message "WaitForRunning step failed (instance is still provisioned): $($_.Exception.Message)"
                 }
-            }
-
-            # Write the idempotency marker so a Scheduled Task won't re-provision on reboot.
-            try {
-                Set-Content -LiteralPath $SuccessMarkerPath -Encoding UTF8 -Value @"
-Provisioned at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
-$($Response.Trim())
-"@
-            }
-            catch {
-                Write-Log -Path $LogPath -Level WARN -Message "Could not write success marker '$SuccessMarkerPath': $($_.Exception.Message)"
             }
 
             # 🔔 NTFY PUSH NOTIFICATION (Refactoring Target #4)

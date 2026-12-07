@@ -86,7 +86,10 @@ pass. Preserve them:
     identical PowerShell↔native-exe boundary. Set `AntiIdleKeepAlive: false` to opt out.
 13. **Wait-for-RUNNING (`WaitForRunning`, default `false`) — build the full arg array, splat
     ONCE.** After a confirmed launch, the instance OCID is regexed out of `$Response`, then
-    `oci compute instance get --wait-for-state RUNNING` and `oci compute instance list-vnics`
+    `oci compute instance get` is polled for `lifecycle-state` = RUNNING (plain `get` calls
+    with the exit code checked each time — `get` has no `--wait-for-state` option in current
+    CLI versions; those waiter flags exist only on `launch`, and passing them to `get` is a
+    usage error) and `oci compute instance list-vnics`
     resolve the public IP (regexed out of the VNIC JSON, not via a JMESPath `--query` — its
     inner quotes would hit the same stripping trap as #9). Splatting a second array (e.g.
     `@regionArgs`) into the MIDDLE of a native call silently drops everything after it, so
