@@ -400,9 +400,24 @@ while (-not $launched) {
             Write-Log -Path $LogPath -Level SUCCESS -Message '================================================================'
             Write-Log -Path $LogPath -Level INFO    -Message $Response.Trim()
 
+            # Write the idempotency marker NOW, before the optional wait below. The marker is
+            # the only guard against a second launch (see the idempotency gate above), and the
+            # wait can run for up to WaitTimeoutSeconds - if the process died in that window
+            # (reboot, Scheduled Task stop, Ctrl-C) with the marker not yet written, the next
+            # start would find no marker and provision a SECOND instance.
+            try {
+                Set-Content -LiteralPath $SuccessMarkerPath -Encoding UTF8 -Value @"
+Provisioned at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
+$($Response.Trim())
+"@
+            }
+            catch {
+                Write-Log -Path $LogPath -Level WARN -Message "Could not write success marker '$SuccessMarkerPath': $($_.Exception.Message)"
+            }
+
             # Optionally wait for RUNNING and resolve the public IP. Best-effort: the instance is
             # already provisioned at this point, so a wait/lookup hiccup must NOT undo the success
-            # logged above or block the marker/notification that follow.
+            # logged above or block the notification that follows.
             $publicIp = $null
             if ($WaitForRunning) {
                 try {
@@ -465,26 +480,25 @@ while (-not $launched) {
                             $ErrorActionPreference = 'Continue'
                             & oci @VnicArgs 2>&1 | ForEach-Object { "$_" }
                         } | Out-String
-                        $publicIp = [regex]::Match($vnicOut, '"public-ip"\s*:\s*"([0-9.]+)"').Groups[1].Value
+                        $vnicExitCode = $LASTEXITCODE
+                        if ($vnicExitCode -ne 0) {
+                            # Check the exit code and surface the CLI's own error text - the
+                            # same unchecked-call pattern the state poll above was fixed for.
+                            # Still best-effort: the instance is already provisioned, so a
+                            # failed lookup warns here instead of throwing.
+                            Write-Log -Path $LogPath -Level WARN -Message "oci compute instance list-vnics failed (exit code $vnicExitCode): $($vnicOut.Trim())"
+                        }
+                        else {
+                            $publicIp = [regex]::Match($vnicOut, '"public-ip"\s*:\s*"([0-9.]+)"').Groups[1].Value
+                        }
 
                         if ($publicIp) { Write-Log -Path $LogPath -Level SUCCESS -Message "Public IP: $publicIp" }
-                        else { Write-Log -Path $LogPath -Level WARN -Message "Instance is up, but its public IP could not be resolved yet - check the OCI console." }
+                        elseif ($vnicExitCode -eq 0) { Write-Log -Path $LogPath -Level WARN -Message "Instance is up, but its public IP could not be resolved yet - check the OCI console." }
                     }
                 }
                 catch {
                     Write-Log -Path $LogPath -Level WARN -Message "WaitForRunning step failed (instance is still provisioned): $($_.Exception.Message)"
                 }
-            }
-
-            # Write the idempotency marker so a Scheduled Task won't re-provision on reboot.
-            try {
-                Set-Content -LiteralPath $SuccessMarkerPath -Encoding UTF8 -Value @"
-Provisioned at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
-$($Response.Trim())
-"@
-            }
-            catch {
-                Write-Log -Path $LogPath -Level WARN -Message "Could not write success marker '$SuccessMarkerPath': $($_.Exception.Message)"
             }
 
             # 🔔 NTFY PUSH NOTIFICATION (Refactoring Target #4)
