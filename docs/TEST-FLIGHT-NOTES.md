@@ -173,6 +173,33 @@ a human was running it against the live remote and reading the output — the bu
   When a live incident is caught by a signature that only incidentally matched, treat that as a
   near-miss and go find the variant where the coincidence doesn't hold.
 
+### 9. Wait-for-RUNNING passed waiter flags to a command that doesn't accept them
+- **Symptom:** none — that was the problem. With `WaitForRunning: true`, the script "waited"
+  for the instance to reach RUNNING and then resolved its public IP. In practice the wait
+  never happened: the script fell straight through to the VNIC lookup while the instance
+  could still be provisioning. Found by reviewing the code against the current OCI CLI
+  command reference (3.97.0), not by a live run or a test.
+- **Root cause:** the wait was built as `oci compute instance get --wait-for-state RUNNING
+  --max-wait-seconds <n>`. Current CLI versions accept no waiter options on `instance get`
+  (they exist on `instance launch`), so the CLI rejected the call with a usage error. The
+  call's output was piped to `Out-Null` and its exit code was never checked, inside a
+  best-effort try/catch — so the rejection was invisible. The mocked test suite couldn't
+  catch it either: the mock `oci` answered `instance get` with a RUNNING response regardless
+  of the flags it was passed, and scenario 13 even asserted the unsupported flags were used.
+- **Fix:** poll instead. The script now calls plain `instance get` in a loop, checks the exit
+  code on every call, reads `lifecycle-state` out of the response, and stops at RUNNING or
+  when `WaitTimeoutSeconds` runs out (then logs a warning and continues — the instance is
+  already provisioned, and the wait stays best-effort). The waiter was deliberately *not*
+  moved onto `launch`: a waiter timeout there exits non-zero, and the launch success gate
+  reads a non-zero exit as a failed launch and retries, which could provision a second
+  instance. Scenario 13 now asserts that no waiter flags are passed to `get` and that the
+  poll observed RUNNING.
+- **Lesson:** a discarded output plus an unchecked exit code is a silent-failure machine,
+  even inside an intentionally best-effort block — best-effort should mean "log and
+  continue", not "never look". And a mock that accepts any arguments validates the script's
+  logic, not its command lines; the CLI reference is the only source of truth for which
+  options a command actually accepts.
+
 ---
 
 ## Reading OCI's error language
