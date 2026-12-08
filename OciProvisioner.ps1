@@ -448,52 +448,100 @@ $($Response.Trim())
                         # call, and read 'lifecycle-state' out of the JSON as text (regex, not a
                         # JMESPath --query — the same native-exe quote-stripping trap as the
                         # VNIC lookup below).
-                        $waitDeadline   = (Get-Date).AddSeconds($WaitTimeoutSeconds)
-                        $lifecycleState = ''
+                        #
+                        # A FAILED 'get' is treated as TRANSIENT, not fatal to this step: it is
+                        # logged as a WARN (exit code + the CLI's own text) and the loop keeps
+                        # polling under the same deadline as a not-yet-RUNNING state. It must NOT
+                        # throw: a throw jumps straight to this block's catch and skips the
+                        # list-vnics lookup below — so a single 429, network blip, or 404 in the
+                        # seconds right after launch, anywhere across ~40 polls, would lose the
+                        # public IP from both the log and the push (a lookup that, before the
+                        # poll loop existed, always ran). A failed poll also leaves
+                        # $lifecycleState alone, so the last state actually parsed is what the
+                        # timeout warning reports.
+                        #
+                        # TERMINATING / TERMINATED are the one case worth stopping early for.
+                        # OCI has no ERROR lifecycle state; an instance that will never reach
+                        # RUNNING shows up as one of these two. Polling on to the deadline would
+                        # burn the whole timeout and then misreport it through the timeout
+                        # warning as provisioned, so the loop breaks at once, says so accurately,
+                        # and flags the instance as terminal so the IP lookup below is skipped
+                        # (a terminated instance has no live VNIC to resolve an address from).
+                        $waitDeadline     = (Get-Date).AddSeconds($WaitTimeoutSeconds)
+                        $lifecycleState   = ''
+                        $instanceTerminal = $false
                         while ($true) {
                             $getOut = & {
                                 $ErrorActionPreference = 'Continue'
                                 & oci @GetArgs 2>&1 | ForEach-Object { "$_" }
                             } | Out-String
-                            if ($LASTEXITCODE -ne 0) {
-                                throw "oci compute instance get failed while waiting for RUNNING (exit code $LASTEXITCODE): $($getOut.Trim())"
+                            $getExitCode = $LASTEXITCODE
+                            if ($getExitCode -ne 0) {
+                                # Transient by policy (see above): warn with the real CLI output,
+                                # then fall through to the shared deadline check below.
+                                Write-Log -Path $LogPath -Level WARN -Message "oci compute instance get failed while waiting for RUNNING (exit code $getExitCode); treating it as transient and continuing to poll: $($getOut.Trim())"
                             }
-                            $lifecycleState = [regex]::Match($getOut, '"lifecycle-state"\s*:\s*"([^"]+)"').Groups[1].Value
-                            if ($lifecycleState -eq 'RUNNING') {
-                                Write-Log -Path $LogPath -Level INFO -Message "Instance $instanceOcid is RUNNING."
-                                break
+                            else {
+                                $lifecycleState = [regex]::Match($getOut, '"lifecycle-state"\s*:\s*"([^"]+)"').Groups[1].Value
+                                if ($lifecycleState -eq 'RUNNING') {
+                                    Write-Log -Path $LogPath -Level INFO -Message "Instance $instanceOcid is RUNNING."
+                                    break
+                                }
+                                if ($lifecycleState -eq 'TERMINATING' -or $lifecycleState -eq 'TERMINATED') {
+                                    $instanceTerminal = $true
+                                    Write-Log -Path $LogPath -Level WARN -Message "Instance $instanceOcid has entered the terminal state '$lifecycleState' and will not reach RUNNING; stopping the wait - check the OCI console."
+                                    break
+                                }
                             }
                             if ((Get-Date) -ge $waitDeadline) {
-                                Write-Log -Path $LogPath -Level WARN -Message "Still '$lifecycleState' after ${WaitTimeoutSeconds}s of waiting; continuing to the IP lookup anyway (the instance is provisioned)."
+                                if ($lifecycleState) {
+                                    Write-Log -Path $LogPath -Level WARN -Message "Still '$lifecycleState' after ${WaitTimeoutSeconds}s of waiting; continuing to the IP lookup anyway (the instance is provisioned)."
+                                }
+                                else {
+                                    # No state was ever parsed: every poll failed, or the output
+                                    # was not the expected JSON shape. Say that, rather than
+                                    # printing an empty "Still ''".
+                                    Write-Log -Path $LogPath -Level WARN -Message "The instance's lifecycle state could not be determined after ${WaitTimeoutSeconds}s of waiting; continuing to the IP lookup anyway (the launch itself was confirmed)."
+                                }
                                 break
                             }
                             Start-Sleep -Seconds 15
                         }
 
-                        # Resolve the public IP from the primary VNIC. Deliberately avoid a
-                        # JMESPath --query here: its inner quotes (data[0]."public-ip") would be
-                        # stripped crossing into the native exe - the same trap as --shape-config
-                        # (gotcha #9) - so the JSON is read as text and the address regexed out.
-                        $VnicArgs = @('compute', 'instance', 'list-vnics', '--instance-id', $instanceOcid)
-                        if ($Region) { $VnicArgs += @('--region', $Region) }
-                        $vnicOut = & {
-                            $ErrorActionPreference = 'Continue'
-                            & oci @VnicArgs 2>&1 | ForEach-Object { "$_" }
-                        } | Out-String
-                        $vnicExitCode = $LASTEXITCODE
-                        if ($vnicExitCode -ne 0) {
-                            # Check the exit code and surface the CLI's own error text - the
-                            # same unchecked-call pattern the state poll above was fixed for.
-                            # Still best-effort: the instance is already provisioned, so a
-                            # failed lookup warns here instead of throwing.
-                            Write-Log -Path $LogPath -Level WARN -Message "oci compute instance list-vnics failed (exit code $vnicExitCode): $($vnicOut.Trim())"
+                        if ($instanceTerminal) {
+                            # No live VNIC on a terminating/terminated instance, so there is no
+                            # public IP to resolve. Still best-effort: no throw, and the
+                            # notification below goes out without an IP.
+                            Write-Log -Path $LogPath -Level WARN -Message "Skipping the public IP lookup: the instance is '$lifecycleState', so it has no live VNIC to resolve an address from."
                         }
                         else {
-                            $publicIp = [regex]::Match($vnicOut, '"public-ip"\s*:\s*"([0-9.]+)"').Groups[1].Value
-                        }
+                            # Resolve the public IP from the primary VNIC. Deliberately avoid a
+                            # JMESPath --query here: its inner quotes (data[0]."public-ip") would
+                            # be stripped crossing into the native exe - the same trap as
+                            # --shape-config (gotcha #9) - so the JSON is read as text and the
+                            # address regexed out. This runs however the loop above ended
+                            # (RUNNING, timeout, failed polls) - only a terminal state skips it.
+                            $VnicArgs = @('compute', 'instance', 'list-vnics', '--instance-id', $instanceOcid)
+                            if ($Region) { $VnicArgs += @('--region', $Region) }
+                            $vnicOut = & {
+                                $ErrorActionPreference = 'Continue'
+                                & oci @VnicArgs 2>&1 | ForEach-Object { "$_" }
+                            } | Out-String
+                            $vnicExitCode = $LASTEXITCODE
+                            if ($vnicExitCode -ne 0) {
+                                # Check the exit code and surface the CLI's own error text - the
+                                # same unchecked-call pattern the state poll above was fixed for.
+                                # Still best-effort: the instance is already provisioned, so a
+                                # failed lookup warns here instead of throwing.
+                                Write-Log -Path $LogPath -Level WARN -Message "oci compute instance list-vnics failed (exit code $vnicExitCode): $($vnicOut.Trim())"
+                            }
+                            else {
+                                $publicIp = [regex]::Match($vnicOut, '"public-ip"\s*:\s*"([0-9.]+)"').Groups[1].Value
+                            }
 
-                        if ($publicIp) { Write-Log -Path $LogPath -Level SUCCESS -Message "Public IP: $publicIp" }
-                        elseif ($vnicExitCode -eq 0) { Write-Log -Path $LogPath -Level WARN -Message "Instance is up, but its public IP could not be resolved yet - check the OCI console." }
+                            if ($publicIp) { Write-Log -Path $LogPath -Level SUCCESS -Message "Public IP: $publicIp" }
+                            elseif ($vnicExitCode -eq 0) { Write-Log -Path $LogPath -Level WARN -Message "Instance is up, but its public IP could not be resolved yet - check the OCI console." }
+                        }
                     }
                 }
                 catch {
