@@ -157,6 +157,10 @@ function New-WaitForRunningOci([string]$Dir) {
     # no Oracle and no real waiting. Records args with a SPACE before '>>': a trailing
     # numeric argument would otherwise make cmd parse '600>>file' as a file-descriptor
     # redirect and silently drop the line - see the space-before-'>>' fix applied above.
+    # Faithful to the real CLI on one point that matters here: 'instance get' has no
+    # --wait-for-state option, so the stub rejects it with a Click-style usage error and
+    # exit 2 instead of accepting any flags. A regression to the waiter flags then fails
+    # the wait in the test exactly as it does live.
     @'
 @echo off
 echo %* >> "%~dp0oci_args.txt"
@@ -166,10 +170,144 @@ if not errorlevel 1 (
   exit /b 0
 )
 echo %*| findstr /C:"instance get" >nul
+if errorlevel 1 goto launch
+echo %*| findstr /C:"--wait-for-state" >nul
 if not errorlevel 1 (
-  echo {"data": {"lifecycle-state": "RUNNING"}}
+  echo Usage: oci compute instance get [OPTIONS] 1>&2
+  echo Error: No such option: --wait-for-state 1>&2
+  exit /b 2
+)
+echo {"data": {"lifecycle-state": "RUNNING"}}
+exit /b 0
+:launch
+echo {"data": {"id": "ocid1.instance.oc1.iad.aaaaexamplefake"}}
+exit /b 0
+'@ | Set-Content -Path (Join-Path $Dir 'oci.cmd') -Encoding ASCII
+}
+function New-SlowToRunOci([string]$Dir) {
+    # Same shape as New-WaitForRunningOci, but 'instance get' reports PROVISIONING on the
+    # first two calls and RUNNING only on the third, so the poll loop really iterates and
+    # sleeps. The call count lives in a file next to the stub (each scenario gets a fresh
+    # test dir, so it starts clean): read with 'set /p', bumped with 'set /a', written back.
+    # The write-back puts the redirect FIRST ('>file echo N'): 'echo 1>file' would be parsed
+    # as a file-descriptor redirect - the same trap as the space-before-'>>' note above.
+    @'
+@echo off
+echo %* >> "%~dp0oci_args.txt"
+echo %*| findstr /C:"list-vnics" >nul
+if not errorlevel 1 (
+  echo {"data": [{"public-ip": "203.0.113.42"}]}
   exit /b 0
 )
+echo %*| findstr /C:"instance get" >nul
+if errorlevel 1 goto launch
+echo %*| findstr /C:"--wait-for-state" >nul
+if not errorlevel 1 (
+  echo Usage: oci compute instance get [OPTIONS] 1>&2
+  echo Error: No such option: --wait-for-state 1>&2
+  exit /b 2
+)
+set count=0
+if exist "%~dp0get_count.txt" set /p count=<"%~dp0get_count.txt"
+set /a count+=1
+>"%~dp0get_count.txt" echo %count%
+if %count% GEQ 3 goto running
+echo {"data": {"lifecycle-state": "PROVISIONING"}}
+exit /b 0
+:running
+echo {"data": {"lifecycle-state": "RUNNING"}}
+exit /b 0
+:launch
+echo {"data": {"id": "ocid1.instance.oc1.iad.aaaaexamplefake"}}
+exit /b 0
+'@ | Set-Content -Path (Join-Path $Dir 'oci.cmd') -Encoding ASCII
+}
+function New-FlakyGetOci([string]$Dir) {
+    # The FIRST 'instance get' fails the way a throttled/blipped call does (an error line on
+    # stderr, exit 3); the second reports RUNNING. Guards the rule that one failed poll is
+    # transient: it must not abort the wait or skip the list-vnics lookup. Same call-count
+    # file mechanics as New-SlowToRunOci.
+    @'
+@echo off
+echo %* >> "%~dp0oci_args.txt"
+echo %*| findstr /C:"list-vnics" >nul
+if not errorlevel 1 (
+  echo {"data": [{"public-ip": "203.0.113.42"}]}
+  exit /b 0
+)
+echo %*| findstr /C:"instance get" >nul
+if errorlevel 1 goto launch
+echo %*| findstr /C:"--wait-for-state" >nul
+if not errorlevel 1 (
+  echo Usage: oci compute instance get [OPTIONS] 1>&2
+  echo Error: No such option: --wait-for-state 1>&2
+  exit /b 2
+)
+set count=0
+if exist "%~dp0get_count.txt" set /p count=<"%~dp0get_count.txt"
+set /a count+=1
+>"%~dp0get_count.txt" echo %count%
+if %count% GEQ 2 goto running
+echo ServiceError: TooManyRequests. Simulated transient failure. 1>&2
+exit /b 3
+:running
+echo {"data": {"lifecycle-state": "RUNNING"}}
+exit /b 0
+:launch
+echo {"data": {"id": "ocid1.instance.oc1.iad.aaaaexamplefake"}}
+exit /b 0
+'@ | Set-Content -Path (Join-Path $Dir 'oci.cmd') -Encoding ASCII
+}
+function New-NeverRunningOci([string]$Dir) {
+    # 'instance get' reports PROVISIONING on every call, so the wait can only end through
+    # the timeout path. list-vnics still answers, to prove the IP lookup runs after a
+    # timed-out wait.
+    @'
+@echo off
+echo %* >> "%~dp0oci_args.txt"
+echo %*| findstr /C:"list-vnics" >nul
+if not errorlevel 1 (
+  echo {"data": [{"public-ip": "203.0.113.42"}]}
+  exit /b 0
+)
+echo %*| findstr /C:"instance get" >nul
+if errorlevel 1 goto launch
+echo %*| findstr /C:"--wait-for-state" >nul
+if not errorlevel 1 (
+  echo Usage: oci compute instance get [OPTIONS] 1>&2
+  echo Error: No such option: --wait-for-state 1>&2
+  exit /b 2
+)
+echo {"data": {"lifecycle-state": "PROVISIONING"}}
+exit /b 0
+:launch
+echo {"data": {"id": "ocid1.instance.oc1.iad.aaaaexamplefake"}}
+exit /b 0
+'@ | Set-Content -Path (Join-Path $Dir 'oci.cmd') -Encoding ASCII
+}
+function New-TerminatedOci([string]$Dir) {
+    # 'instance get' reports TERMINATED on the first call (OCI has no ERROR state: an
+    # instance that will never run shows up as TERMINATING/TERMINATED). list-vnics would
+    # still answer if asked - so the scenario can prove it was NOT asked.
+    @'
+@echo off
+echo %* >> "%~dp0oci_args.txt"
+echo %*| findstr /C:"list-vnics" >nul
+if not errorlevel 1 (
+  echo {"data": [{"public-ip": "203.0.113.42"}]}
+  exit /b 0
+)
+echo %*| findstr /C:"instance get" >nul
+if errorlevel 1 goto launch
+echo %*| findstr /C:"--wait-for-state" >nul
+if not errorlevel 1 (
+  echo Usage: oci compute instance get [OPTIONS] 1>&2
+  echo Error: No such option: --wait-for-state 1>&2
+  exit /b 2
+)
+echo {"data": {"lifecycle-state": "TERMINATED"}}
+exit /b 0
+:launch
 echo {"data": {"id": "ocid1.instance.oc1.iad.aaaaexamplefake"}}
 exit /b 0
 '@ | Set-Content -Path (Join-Path $Dir 'oci.cmd') -Encoding ASCII
@@ -452,6 +590,123 @@ try {
     Assert ($r.Out -notmatch 'unclassified')                     "is NOT swallowed by the generic unclassified fallback"
     Assert ((Get-Content (Join-Path $d 'provisioner.log') -Raw) -match 'could not load its own credentials') `
         "logs the fatal to file (headless Scheduled Task has no console)"
+
+    # --- Scenario 16: WaitForRunning, instance needs several polls to reach RUNNING ---
+    # Scenario 13's stub reports RUNNING on the very first poll, so the loop body never
+    # repeats there. Here the first two polls report PROVISIONING: the loop must iterate
+    # (and really sleep its 15s between polls - about 30s of wall clock, accepted) before
+    # the third poll ends the wait.
+    Write-Host "`n[16] WaitForRunning: PROVISIONING twice, then RUNNING (loop iterates; ~30s)"
+    $d = New-TestDir '16-wait-multi-poll'
+    New-SlowToRunOci $d; New-Key $d
+    ([ordered]@{
+        CompartmentId      = 'ocid1.tenancy.oc1.aaaareal'
+        SubnetId           = 'ocid1.subnet.oc1.iad.aaaareal'
+        ImageId            = 'ocid1.image.oc1.iad.aaaareal'
+        AvailabilityDomain = 'abCD:US-ASHBURN-AD-1'
+        SshKeyPath         = (Join-Path $d 'key.pub')
+        NtfyTopic          = 'hermetic-test-topic'
+        NtfyServer         = 'http://127.0.0.1:1'
+        Region             = 'us-ashburn-1'
+        WaitForRunning     = $true
+        WaitTimeoutSeconds = 120
+    } | ConvertTo-Json) | Set-Content -Path (Join-Path $d 'config.json') -Encoding UTF8
+    $r = Invoke-Provisioner $d
+    $ociArgs = if (Test-Path (Join-Path $d 'oci_args.txt')) { Get-Content (Join-Path $d 'oci_args.txt') -Raw } else { '' }
+    $getCalls = [regex]::Matches($ociArgs, 'instance get').Count
+    Assert ($r.ExitCode -eq 0)                                    "exits 0"
+    Assert ($getCalls -ge 3)                                      "polled instance get at least 3 times (got $getCalls)"
+    Assert ($r.Out -match 'is RUNNING')                           "kept polling until it reported RUNNING"
+    Assert ($r.Out -notmatch 'Still ''')                          "did NOT exit through the timeout warning"
+    Assert ($r.Out -match 'Public IP: 203\.0\.113\.42')           "surfaced the public IP in the log"
+
+    # --- Scenario 17: WaitForRunning, one failed poll must not abort the wait ---
+    # Regression guard: a non-zero exit from 'instance get' used to throw, which jumped past
+    # the list-vnics lookup and lost the public IP over a single transient failure (429,
+    # network blip, 404 just after launch). The first poll here fails with exit 3; the
+    # script must warn, keep polling, reach RUNNING and still resolve the IP.
+    Write-Host "`n[17] WaitForRunning: first poll fails, second is RUNNING (failed poll is transient; ~15s)"
+    $d = New-TestDir '17-wait-transient-get-failure'
+    New-FlakyGetOci $d; New-Key $d
+    ([ordered]@{
+        CompartmentId      = 'ocid1.tenancy.oc1.aaaareal'
+        SubnetId           = 'ocid1.subnet.oc1.iad.aaaareal'
+        ImageId            = 'ocid1.image.oc1.iad.aaaareal'
+        AvailabilityDomain = 'abCD:US-ASHBURN-AD-1'
+        SshKeyPath         = (Join-Path $d 'key.pub')
+        NtfyTopic          = 'hermetic-test-topic'
+        NtfyServer         = 'http://127.0.0.1:1'
+        Region             = 'us-ashburn-1'
+        WaitForRunning     = $true
+        WaitTimeoutSeconds = 120
+    } | ConvertTo-Json) | Set-Content -Path (Join-Path $d 'config.json') -Encoding UTF8
+    $r = Invoke-Provisioner $d
+    $ociArgs = if (Test-Path (Join-Path $d 'oci_args.txt')) { Get-Content (Join-Path $d 'oci_args.txt') -Raw } else { '' }
+    Assert ($r.ExitCode -eq 0)                                    "exits 0"
+    Assert ($r.Out -match 'instance get failed while waiting for RUNNING \(exit code 3\)') "warned about the failed poll, with its exit code"
+    Assert ($r.Out -match 'TooManyRequests')                      "surfaced the CLI's own error text in the warning"
+    Assert ($r.Out -notmatch 'WaitForRunning step failed')        "the failed poll did NOT abort the wait step"
+    Assert ($r.Out -match 'is RUNNING')                           "kept polling and still reached RUNNING"
+    Assert ($ociArgs -match 'list-vnics')                         "still queried the VNIC for the public IP"
+    Assert ($r.Out -match 'Public IP: 203\.0\.113\.42')           "surfaced the public IP in the log"
+
+    # --- Scenario 18: WaitForRunning, instance never reaches RUNNING => timeout path ---
+    # The stub reports PROVISIONING forever and the timeout is 5s, so the wait ends at the
+    # deadline (after one 15s sleep). Best-effort continues: the IP lookup is still attempted.
+    Write-Host "`n[18] WaitForRunning: never RUNNING => timeout warning, IP lookup still attempted (~15s)"
+    $d = New-TestDir '18-wait-timeout'
+    New-NeverRunningOci $d; New-Key $d
+    ([ordered]@{
+        CompartmentId      = 'ocid1.tenancy.oc1.aaaareal'
+        SubnetId           = 'ocid1.subnet.oc1.iad.aaaareal'
+        ImageId            = 'ocid1.image.oc1.iad.aaaareal'
+        AvailabilityDomain = 'abCD:US-ASHBURN-AD-1'
+        SshKeyPath         = (Join-Path $d 'key.pub')
+        NtfyTopic          = 'hermetic-test-topic'
+        NtfyServer         = 'http://127.0.0.1:1'
+        Region             = 'us-ashburn-1'
+        WaitForRunning     = $true
+        WaitTimeoutSeconds = 5
+    } | ConvertTo-Json) | Set-Content -Path (Join-Path $d 'config.json') -Encoding UTF8
+    $r = Invoke-Provisioner $d
+    $ociArgs = if (Test-Path (Join-Path $d 'oci_args.txt')) { Get-Content (Join-Path $d 'oci_args.txt') -Raw } else { '' }
+    Assert ($r.ExitCode -eq 0)                                    "exits 0"
+    Assert ($r.Out -match 'Still ''PROVISIONING'' after 5s')      "logged the timeout warning with the last state seen"
+    Assert ($r.Out -notmatch 'is RUNNING')                        "did NOT claim the instance reached RUNNING"
+    Assert ($ociArgs -match 'list-vnics')                         "still attempted the IP lookup after the timeout (best-effort)"
+    Assert ($r.Out -match 'notification failed')                  "ntfy still attempted (best-effort) despite closed port"
+
+    # --- Scenario 19: WaitForRunning, instance goes terminal => stop at once, report it ---
+    # Regression guard: TERMINATING/TERMINATED used to be polled for the full timeout and
+    # then reported through the timeout warning as "(the instance is provisioned)". The
+    # wait must stop on the first terminal poll, say so accurately, and skip the IP lookup
+    # (no live VNIC). The launch itself was still confirmed, so the run still exits 0.
+    Write-Host "`n[19] WaitForRunning: instance TERMINATED => stops at once, no IP lookup"
+    $d = New-TestDir '19-wait-terminal-state'
+    New-TerminatedOci $d; New-Key $d
+    ([ordered]@{
+        CompartmentId      = 'ocid1.tenancy.oc1.aaaareal'
+        SubnetId           = 'ocid1.subnet.oc1.iad.aaaareal'
+        ImageId            = 'ocid1.image.oc1.iad.aaaareal'
+        AvailabilityDomain = 'abCD:US-ASHBURN-AD-1'
+        SshKeyPath         = (Join-Path $d 'key.pub')
+        NtfyTopic          = 'hermetic-test-topic'
+        NtfyServer         = 'http://127.0.0.1:1'
+        Region             = 'us-ashburn-1'
+        WaitForRunning     = $true
+        WaitTimeoutSeconds = 120
+    } | ConvertTo-Json) | Set-Content -Path (Join-Path $d 'config.json') -Encoding UTF8
+    $r = Invoke-Provisioner $d
+    $ociArgs = if (Test-Path (Join-Path $d 'oci_args.txt')) { Get-Content (Join-Path $d 'oci_args.txt') -Raw } else { '' }
+    $getCalls = [regex]::Matches($ociArgs, 'instance get').Count
+    Assert ($r.ExitCode -eq 0)                                    "exits 0 (the launch itself was confirmed)"
+    Assert ($r.Out -match "terminal state 'TERMINATED' and will not reach RUNNING") "logged an accurate terminal-state warning"
+    Assert ($getCalls -eq 1)                                      "stopped polling on the first terminal poll (got $getCalls)"
+    Assert ($r.Out -notmatch '\(the instance is provisioned\)')   "did NOT report it through the timeout wording"
+    Assert ($r.Out -notmatch 'Still ''')                          "did NOT log a 'Still ...' timeout warning"
+    Assert ($ociArgs -notmatch 'list-vnics')                      "did NOT query the VNIC (no live VNIC on a terminated instance)"
+    Assert ($r.Out -match 'Skipping the public IP lookup')        "logged why the IP lookup was skipped"
+    Assert ($r.Out -match 'notification failed')                  "ntfy still attempted (best-effort) despite closed port"
 }
 finally {
     Remove-Item $SandboxRoot -Recurse -Force -ErrorAction SilentlyContinue
