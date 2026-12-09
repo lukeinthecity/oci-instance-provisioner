@@ -405,11 +405,13 @@ while (-not $launched) {
             # wait can run for up to WaitTimeoutSeconds - if the process died in that window
             # (reboot, Scheduled Task stop, Ctrl-C) with the marker not yet written, the next
             # start would find no marker and provision a SECOND instance.
+            $successMarkerWritten = $false
             try {
                 Set-Content -LiteralPath $SuccessMarkerPath -Encoding UTF8 -Value @"
 Provisioned at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
 $($Response.Trim())
 "@
+                $successMarkerWritten = $true
             }
             catch {
                 Write-Log -Path $LogPath -Level WARN -Message "Could not write success marker '$SuccessMarkerPath': $($_.Exception.Message)"
@@ -531,8 +533,15 @@ $($Response.Trim())
                         if ($instanceTerminal) {
                             # No live VNIC on a terminating/terminated instance, so there is no
                             # public IP to resolve. Still best-effort: no throw, and the
-                            # notification below goes out without an IP.
-                            Write-Log -Path $LogPath -Level WARN -Message "Skipping the public IP lookup: the instance is '$lifecycleState', so it has no live VNIC to resolve an address from. The success marker was already written before the wait, so the Scheduled Task will not relaunch and provision another instance; delete the marker and re-run only if you intend to try again."
+                            # notification below goes out without an IP. The marker clause
+                            # branches on whether the write above actually succeeded (CC26-F3):
+                            # the unconditional claim misstates the relaunch risk when it did not.
+                            $markerNote = if ($successMarkerWritten) {
+                                "The success marker was already written before the wait, so the Scheduled Task will not relaunch and provision another instance; delete the marker and re-run only if you intend to try again."
+                            } else {
+                                "The success marker could not be written before the wait (see the warning above), so the Scheduled Task may relaunch and provision another instance on its next start."
+                            }
+                            Write-Log -Path $LogPath -Level WARN -Message "Skipping the public IP lookup: the instance is '$lifecycleState', so it has no live VNIC to resolve an address from. $markerNote"
                         }
                         else {
                             # Resolve the public IP from the primary VNIC. Deliberately avoid a
