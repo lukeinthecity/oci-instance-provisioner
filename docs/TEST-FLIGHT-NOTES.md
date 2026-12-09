@@ -237,7 +237,12 @@ a human was running it against the live remote and reading the output — the bu
   empty `Still ''`. The `list-vnics` call checks its exit code the same way. Scenarios
   16–24 in `tests/Run-IntegrationTests.ps1` cover the loop's exits: multi-poll, one failed
   poll, every poll failing, unparseable output, garbled-after-parsed, timeout, both
-  terminal states, and a failing `list-vnics`.
+  terminal states, and a failing `list-vnics`. A review follow-up (CC26-F2,
+  Dec 9, 2026) closed the residue: the push's title and tags were still the
+  success framing (`OCI Instance Secured`, `tada`) on the terminal branch, and
+  the notification-failure log line still read "Instance provisioned" in the
+  terminal case; both now branch on the terminal state, as the body already
+  did, and scenarios 19 and 20 assert the terminal wording.
 - **Lesson:** in a polling loop, enumerate *every* exit before writing it — success,
   transient failure, permanent failure, terminal state, deadline with a known state, and
   deadline with no state ever observed — and give each one accurate wording and a test.
