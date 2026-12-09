@@ -312,6 +312,149 @@ echo {"data": {"id": "ocid1.instance.oc1.iad.aaaaexamplefake"}}
 exit /b 0
 '@ | Set-Content -Path (Join-Path $Dir 'oci.cmd') -Encoding ASCII
 }
+function New-TerminatingOci([string]$Dir) {
+    # Same shape as New-TerminatedOci, but 'instance get' reports TERMINATING - the
+    # other arm of the terminal-state condition, previously unexercised.
+    @'
+@echo off
+echo %* >> "%~dp0oci_args.txt"
+echo %*| findstr /C:"list-vnics" >nul
+if not errorlevel 1 (
+  echo {"data": [{"public-ip": "203.0.113.42"}]}
+  exit /b 0
+)
+echo %*| findstr /C:"instance get" >nul
+if errorlevel 1 goto launch
+echo %*| findstr /C:"--wait-for-state" >nul
+if not errorlevel 1 (
+  echo Usage: oci compute instance get [OPTIONS] 1>&2
+  echo Error: No such option: --wait-for-state 1>&2
+  exit /b 2
+)
+echo {"data": {"lifecycle-state": "TERMINATING"}}
+exit /b 0
+:launch
+echo {"data": {"id": "ocid1.instance.oc1.iad.aaaaexamplefake"}}
+exit /b 0
+'@ | Set-Content -Path (Join-Path $Dir 'oci.cmd') -Encoding ASCII
+}
+function New-AlwaysFailingGetOci([string]$Dir) {
+    # EVERY 'instance get' fails (exit 3, throttling shape), so no lifecycle state is
+    # ever parsed: the wait can only end at the deadline, through the "could not be
+    # determined" message. list-vnics still answers, to prove the IP lookup still runs.
+    @'
+@echo off
+echo %* >> "%~dp0oci_args.txt"
+echo %*| findstr /C:"list-vnics" >nul
+if not errorlevel 1 (
+  echo {"data": [{"public-ip": "203.0.113.42"}]}
+  exit /b 0
+)
+echo %*| findstr /C:"instance get" >nul
+if errorlevel 1 goto launch
+echo %*| findstr /C:"--wait-for-state" >nul
+if not errorlevel 1 (
+  echo Usage: oci compute instance get [OPTIONS] 1>&2
+  echo Error: No such option: --wait-for-state 1>&2
+  exit /b 2
+)
+echo ServiceError: TooManyRequests. Simulated persistent failure. 1>&2
+exit /b 3
+:launch
+echo {"data": {"id": "ocid1.instance.oc1.iad.aaaaexamplefake"}}
+exit /b 0
+'@ | Set-Content -Path (Join-Path $Dir 'oci.cmd') -Encoding ASCII
+}
+function New-UnparseableGetOci([string]$Dir) {
+    # 'instance get' exits 0 but returns output with no lifecycle-state in it (a changed
+    # response shape, a proxy banner, anything non-JSON): no state is ever parsed, so
+    # the wait must end at the deadline with the "could not be determined" message.
+    @'
+@echo off
+echo %* >> "%~dp0oci_args.txt"
+echo %*| findstr /C:"list-vnics" >nul
+if not errorlevel 1 (
+  echo {"data": [{"public-ip": "203.0.113.42"}]}
+  exit /b 0
+)
+echo %*| findstr /C:"instance get" >nul
+if errorlevel 1 goto launch
+echo %*| findstr /C:"--wait-for-state" >nul
+if not errorlevel 1 (
+  echo Usage: oci compute instance get [OPTIONS] 1>&2
+  echo Error: No such option: --wait-for-state 1>&2
+  exit /b 2
+)
+echo this-is-not-json-and-has-no-lifecycle-state
+exit /b 0
+:launch
+echo {"data": {"id": "ocid1.instance.oc1.iad.aaaaexamplefake"}}
+exit /b 0
+'@ | Set-Content -Path (Join-Path $Dir 'oci.cmd') -Encoding ASCII
+}
+function New-UnparseableAfterProvisioningOci([string]$Dir) {
+    # The FIRST 'instance get' parses cleanly as PROVISIONING; every later poll exits 0
+    # with unparseable output. Guards the rule that a garbled exit-0 poll must NOT erase
+    # the last parsed state: the deadline message must still say "Still 'PROVISIONING'",
+    # never "could not be determined". Same call-count file mechanics as the other stubs.
+    @'
+@echo off
+echo %* >> "%~dp0oci_args.txt"
+echo %*| findstr /C:"list-vnics" >nul
+if not errorlevel 1 (
+  echo {"data": [{"public-ip": "203.0.113.42"}]}
+  exit /b 0
+)
+echo %*| findstr /C:"instance get" >nul
+if errorlevel 1 goto launch
+echo %*| findstr /C:"--wait-for-state" >nul
+if not errorlevel 1 (
+  echo Usage: oci compute instance get [OPTIONS] 1>&2
+  echo Error: No such option: --wait-for-state 1>&2
+  exit /b 2
+)
+set count=0
+if exist "%~dp0get_count.txt" set /p count=<"%~dp0get_count.txt"
+set /a count+=1
+>"%~dp0get_count.txt" echo %count%
+if %count% GEQ 2 goto garbled
+echo {"data": {"lifecycle-state": "PROVISIONING"}}
+exit /b 0
+:garbled
+echo this-is-not-json-and-has-no-lifecycle-state
+exit /b 0
+:launch
+echo {"data": {"id": "ocid1.instance.oc1.iad.aaaaexamplefake"}}
+exit /b 0
+'@ | Set-Content -Path (Join-Path $Dir 'oci.cmd') -Encoding ASCII
+}
+function New-VnicFailingOci([string]$Dir) {
+    # 'instance get' reports RUNNING, but 'list-vnics' fails (exit 1 with an error line):
+    # the failure must be logged with the CLI's own text, and the run must still succeed
+    # (the instance is provisioned; the lookup is best-effort).
+    @'
+@echo off
+echo %* >> "%~dp0oci_args.txt"
+echo %*| findstr /C:"list-vnics" >nul
+if not errorlevel 1 (
+  echo ServiceError: Simulated VNIC lookup failure. 1>&2
+  exit /b 1
+)
+echo %*| findstr /C:"instance get" >nul
+if errorlevel 1 goto launch
+echo %*| findstr /C:"--wait-for-state" >nul
+if not errorlevel 1 (
+  echo Usage: oci compute instance get [OPTIONS] 1>&2
+  echo Error: No such option: --wait-for-state 1>&2
+  exit /b 2
+)
+echo {"data": {"lifecycle-state": "RUNNING"}}
+exit /b 0
+:launch
+echo {"data": {"id": "ocid1.instance.oc1.iad.aaaaexamplefake"}}
+exit /b 0
+'@ | Set-Content -Path (Join-Path $Dir 'oci.cmd') -Encoding ASCII
+}
 function New-Key([string]$Dir) {
     Set-Content -Path (Join-Path $Dir 'key.pub') -Value 'ssh-ed25519 AAAAtest test@host' -Encoding ASCII
 }
@@ -706,6 +849,139 @@ try {
     Assert ($r.Out -notmatch 'Still ''')                          "did NOT log a 'Still ...' timeout warning"
     Assert ($ociArgs -notmatch 'list-vnics')                      "did NOT query the VNIC (no live VNIC on a terminated instance)"
     Assert ($r.Out -match 'Skipping the public IP lookup')        "logged why the IP lookup was skipped"
+    Assert ($r.Out -match 'entered a terminal state, and the ntfy notification failed') "ntfy still attempted (best-effort) despite closed port, logged with the terminal wording"
+
+    # --- Scenario 20: WaitForRunning, instance TERMINATING => same terminal handling ---
+    # Scenario 19 covers TERMINATED; this covers the other arm of the terminal
+    # condition. Deleting the TERMINATING half of the condition must fail this test.
+    Write-Host "`n[20] WaitForRunning: instance TERMINATING => stops at once, no IP lookup"
+    $d = New-TestDir '20-wait-terminating'
+    New-TerminatingOci $d; New-Key $d
+    ([ordered]@{
+        CompartmentId      = 'ocid1.tenancy.oc1.aaaareal'
+        SubnetId           = 'ocid1.subnet.oc1.iad.aaaareal'
+        ImageId            = 'ocid1.image.oc1.iad.aaaareal'
+        AvailabilityDomain = 'abCD:US-ASHBURN-AD-1'
+        SshKeyPath         = (Join-Path $d 'key.pub')
+        NtfyTopic          = 'hermetic-test-topic'
+        NtfyServer         = 'http://127.0.0.1:1'
+        Region             = 'us-ashburn-1'
+        WaitForRunning     = $true
+        WaitTimeoutSeconds = 120
+    } | ConvertTo-Json) | Set-Content -Path (Join-Path $d 'config.json') -Encoding UTF8
+    $r = Invoke-Provisioner $d
+    $ociArgs = if (Test-Path (Join-Path $d 'oci_args.txt')) { Get-Content (Join-Path $d 'oci_args.txt') -Raw } else { '' }
+    $getCalls = [regex]::Matches($ociArgs, 'instance get').Count
+    Assert ($r.ExitCode -eq 0)                                    "exits 0 (the launch itself was confirmed)"
+    Assert ($r.Out -match "terminal state 'TERMINATING' and will not reach RUNNING") "logged an accurate terminal-state warning"
+    Assert ($getCalls -eq 1)                                      "stopped polling on the first terminal poll (got $getCalls)"
+    Assert ($ociArgs -notmatch 'list-vnics')                      "did NOT query the VNIC (no live VNIC on a terminating instance)"
+    Assert ($r.Out -match 'success marker was already written')   "noted the success marker was already written, so the task will not relaunch"
+    Assert ($r.Out -match 'entered a terminal state, and the ntfy notification failed') "ntfy still attempted (best-effort) despite closed port, logged with the terminal wording"
+
+    # --- Scenario 21: WaitForRunning, every poll fails => "could not be determined" ---
+    # The strongest form of the transient-failure guarantee: no poll ever succeeds, so
+    # no state is ever parsed. The wait must still end at the (short) deadline with the
+    # distinct undetermined-state message, and the IP lookup must still run.
+    Write-Host "`n[21] WaitForRunning: every poll fails => undetermined-state message, IP lookup still runs (~15s)"
+    $d = New-TestDir '21-wait-all-polls-fail'
+    New-AlwaysFailingGetOci $d; New-Key $d
+    ([ordered]@{
+        CompartmentId      = 'ocid1.tenancy.oc1.aaaareal'
+        SubnetId           = 'ocid1.subnet.oc1.iad.aaaareal'
+        ImageId            = 'ocid1.image.oc1.iad.aaaareal'
+        AvailabilityDomain = 'abCD:US-ASHBURN-AD-1'
+        SshKeyPath         = (Join-Path $d 'key.pub')
+        NtfyTopic          = 'hermetic-test-topic'
+        NtfyServer         = 'http://127.0.0.1:1'
+        Region             = 'us-ashburn-1'
+        WaitForRunning     = $true
+        WaitTimeoutSeconds = 5
+    } | ConvertTo-Json) | Set-Content -Path (Join-Path $d 'config.json') -Encoding UTF8
+    $r = Invoke-Provisioner $d
+    $ociArgs = if (Test-Path (Join-Path $d 'oci_args.txt')) { Get-Content (Join-Path $d 'oci_args.txt') -Raw } else { '' }
+    Assert ($r.ExitCode -eq 0)                                    "exits 0"
+    Assert ($r.Out -match 'instance get failed while waiting for RUNNING \(exit code 3\)') "warned about the failed polls, with the exit code"
+    Assert ($r.Out -match "lifecycle state could not be determined after 5s") "logged the undetermined-state message at the deadline"
+    Assert ($r.Out -notmatch 'WaitForRunning step failed')        "the failed polls did NOT abort the wait step"
+    Assert ($ociArgs -match 'list-vnics')                         "still attempted the IP lookup after the deadline (best-effort)"
+    Assert ($r.Out -match 'Public IP: 203\.0\.113\.42')           "surfaced the public IP in the log"
+
+    # --- Scenario 22: WaitForRunning, polls exit 0 but unparseable => same message ---
+    # Exit 0 with output in an unexpected shape parses to no state at all: same
+    # undetermined-state deadline exit as scenario 21, plus the once-per-wait warning.
+    Write-Host "`n[22] WaitForRunning: polls unparseable => undetermined-state message (~15s)"
+    $d = New-TestDir '22-wait-unparseable'
+    New-UnparseableGetOci $d; New-Key $d
+    ([ordered]@{
+        CompartmentId      = 'ocid1.tenancy.oc1.aaaareal'
+        SubnetId           = 'ocid1.subnet.oc1.iad.aaaareal'
+        ImageId            = 'ocid1.image.oc1.iad.aaaareal'
+        AvailabilityDomain = 'abCD:US-ASHBURN-AD-1'
+        SshKeyPath         = (Join-Path $d 'key.pub')
+        NtfyTopic          = 'hermetic-test-topic'
+        NtfyServer         = 'http://127.0.0.1:1'
+        Region             = 'us-ashburn-1'
+        WaitForRunning     = $true
+        WaitTimeoutSeconds = 5
+    } | ConvertTo-Json) | Set-Content -Path (Join-Path $d 'config.json') -Encoding UTF8
+    $r = Invoke-Provisioner $d
+    $ociArgs = if (Test-Path (Join-Path $d 'oci_args.txt')) { Get-Content (Join-Path $d 'oci_args.txt') -Raw } else { '' }
+    Assert ($r.ExitCode -eq 0)                                    "exits 0"
+    Assert ($r.Out -match 'no parseable lifecycle-state')         "warned (once per wait) that the poll output was unparseable"
+    Assert ($r.Out -match "lifecycle state could not be determined after 5s") "logged the undetermined-state message at the deadline"
+    Assert ($r.Out -notmatch "Still ''")                          "did NOT log an empty-state 'Still ...' warning"
+    Assert ($ociArgs -match 'list-vnics')                         "still attempted the IP lookup after the deadline (best-effort)"
+
+    # --- Scenario 23: garbled poll must NOT erase the last parsed state ---
+    # First poll parses as PROVISIONING; later polls are exit-0 garbage. The deadline
+    # message must report the last parsed state, not "could not be determined".
+    Write-Host "`n[23] WaitForRunning: PROVISIONING then garbled polls => last parsed state survives (~15s)"
+    $d = New-TestDir '23-wait-garbled-after-state'
+    New-UnparseableAfterProvisioningOci $d; New-Key $d
+    ([ordered]@{
+        CompartmentId      = 'ocid1.tenancy.oc1.aaaareal'
+        SubnetId           = 'ocid1.subnet.oc1.iad.aaaareal'
+        ImageId            = 'ocid1.image.oc1.iad.aaaareal'
+        AvailabilityDomain = 'abCD:US-ASHBURN-AD-1'
+        SshKeyPath         = (Join-Path $d 'key.pub')
+        NtfyTopic          = 'hermetic-test-topic'
+        NtfyServer         = 'http://127.0.0.1:1'
+        Region             = 'us-ashburn-1'
+        WaitForRunning     = $true
+        WaitTimeoutSeconds = 5
+    } | ConvertTo-Json) | Set-Content -Path (Join-Path $d 'config.json') -Encoding UTF8
+    $r = Invoke-Provisioner $d
+    Assert ($r.ExitCode -eq 0)                                    "exits 0"
+    Assert ($r.Out -match 'no parseable lifecycle-state')         "warned (once per wait) that a poll output was unparseable"
+    Assert ($r.Out -match "Still 'PROVISIONING' after 5s")        "deadline message kept the last parsed state"
+    Assert ($r.Out -notmatch 'could not be determined')           "did NOT claim the state could not be determined"
+
+    # --- Scenario 24: list-vnics failure is logged and handled, run still succeeds ---
+    # The VNIC exit-code check existed but no scenario made list-vnics fail. The
+    # failure must surface with the CLI's own text, no public IP is claimed, and the
+    # run still exits 0 (the instance is provisioned; the lookup is best-effort).
+    Write-Host "`n[24] WaitForRunning: list-vnics fails => logged with CLI text, run still succeeds"
+    $d = New-TestDir '24-vnic-failure'
+    New-VnicFailingOci $d; New-Key $d
+    ([ordered]@{
+        CompartmentId      = 'ocid1.tenancy.oc1.aaaareal'
+        SubnetId           = 'ocid1.subnet.oc1.iad.aaaareal'
+        ImageId            = 'ocid1.image.oc1.iad.aaaareal'
+        AvailabilityDomain = 'abCD:US-ASHBURN-AD-1'
+        SshKeyPath         = (Join-Path $d 'key.pub')
+        NtfyTopic          = 'hermetic-test-topic'
+        NtfyServer         = 'http://127.0.0.1:1'
+        Region             = 'us-ashburn-1'
+        WaitForRunning     = $true
+        WaitTimeoutSeconds = 120
+    } | ConvertTo-Json) | Set-Content -Path (Join-Path $d 'config.json') -Encoding UTF8
+    $r = Invoke-Provisioner $d
+    Assert ($r.ExitCode -eq 0)                                    "exits 0 (the lookup is best-effort)"
+    Assert ($r.Out -match 'is RUNNING')                           "reached RUNNING before the lookup"
+    Assert ($r.Out -match 'list-vnics failed \(exit code 1\)')    "logged the VNIC failure with its exit code"
+    Assert ($r.Out -match 'Simulated VNIC lookup failure')        "surfaced the CLI's own error text"
+    Assert ($r.Out -notmatch 'Public IP:')                        "did NOT claim a public IP"
     Assert ($r.Out -match 'notification failed')                  "ntfy still attempted (best-effort) despite closed port"
 }
 finally {
