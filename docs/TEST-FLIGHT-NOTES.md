@@ -193,12 +193,62 @@ a human was running it against the live remote and reading the output — the bu
   moved onto `launch`: a waiter timeout there exits non-zero, and the launch success gate
   reads a non-zero exit as a failed launch and retries, which could provision a second
   instance. Scenario 13 now asserts that no waiter flags are passed to `get` and that the
-  poll observed RUNNING.
+  poll observed RUNNING. The poll loop's own failure policy — transient poll failures,
+  terminal states, and unparseable responses — is entry #10 below; the original loop got
+  all three wrong in ways this entry's fix alone did not yet cover.
 - **Lesson:** a discarded output plus an unchecked exit code is a silent-failure machine,
   even inside an intentionally best-effort block — best-effort should mean "log and
   continue", not "never look". And a mock that accepts any arguments validates the script's
   logic, not its command lines; the CLI reference is the only source of truth for which
   options a command actually accepts.
+
+### 10. The poll loop's failure paths: a throw that skipped the lookup, and states it misreported
+- **Symptom:** three defects in the wait-for-RUNNING poll loop (entry #9's replacement for
+  the waiter flags), all found by review rather than live, because each needs a specific
+  unlucky sequence: (1) one failed `instance get` poll (a single 429, network blip, or a
+  404 in the seconds right after launch, anywhere across ~40 polls) lost the instance's
+  public IP from both the log and the success push; (2) an instance that would never reach
+  RUNNING was polled for the full 600-second timeout and then reported through the timeout
+  warning as "(the instance is provisioned)"; (3) a poll that succeeded (exit 0) but
+  returned output with no parseable `lifecycle-state` silently reset the remembered state
+  to empty, so the deadline message claimed the state "could not be determined" even after
+  earlier polls had parsed one — and the terminal case still received the generic
+  "successfully provisioned" push.
+- **Root cause:** (1) The failed poll *threw*, and a throw inside the wait block jumps
+  straight to its catch — skipping everything after it in the block, including the
+  `list-vnics` public-IP lookup. A best-effort step built as throw-on-error is not
+  best-effort for anything downstream of the throw. (2) The loop only knew two exits,
+  RUNNING and the deadline; OCI has no ERROR lifecycle state, so an instance that will
+  never run shows up as `TERMINATING`/`TERMINATED`, which the loop treated as just another
+  not-yet-RUNNING state. (3) The state was assigned directly from the regex match, so a
+  miss overwrote the last good value with an empty string; and the notification branched
+  only on whether an IP had been resolved, so the terminal case fell into the generic
+  success wording.
+- **Fix:** a failed poll is **transient by policy**: it logs a WARN with the exit code and
+  the CLI's own text and polling continues under the same deadline — it never throws, so
+  the IP lookup below always runs however the wait ends. `TERMINATING`/`TERMINATED` stop
+  the wait at once, are reported as terminal (not as a timeout), skip the IP lookup (no
+  live VNIC), and get a distinct push body instead of the generic success wording; the log
+  also notes the success marker was already written before the wait, so the Scheduled Task
+  will not relaunch. The state parse goes into a temporary and is assigned only when a
+  value was actually found, with a once-per-wait warning on unparseable output, so the
+  deadline message reports the last state actually parsed — or, when no state was ever
+  parsed, the distinct "lifecycle state could not be determined" message rather than an
+  empty `Still ''`. The `list-vnics` call checks its exit code the same way. Scenarios
+  16–24 in `tests/Run-IntegrationTests.ps1` cover the loop's exits: multi-poll, one failed
+  poll, every poll failing, unparseable output, garbled-after-parsed, timeout, both
+  terminal states, and a failing `list-vnics`. A review follow-up (CC26-F2,
+  Dec 9, 2026) closed the residue: the push's title and tags were still the
+  success framing (`OCI Instance Secured`, `tada`) on the terminal branch, and
+  the notification-failure log line still read "Instance provisioned" in the
+  terminal case; both now branch on the terminal state, as the body already
+  did, and scenarios 19 and 20 assert the terminal log wording (the title
+  and tags are not asserted - ntfy is a closed port in the suite).
+- **Lesson:** in a polling loop, enumerate *every* exit before writing it — success,
+  transient failure, permanent failure, terminal state, deadline with a known state, and
+  deadline with no state ever observed — and give each one accurate wording and a test.
+  And inside a best-effort block, "log and continue" has to be structural, not aspirational:
+  any `throw` in the middle silently decides what the rest of the block never gets to do.
 
 ---
 
