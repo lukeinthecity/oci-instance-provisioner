@@ -243,7 +243,15 @@ a human was running it against the live remote and reading the output — the bu
   the notification-failure log line still read "Instance provisioned" in the
   terminal case; both now branch on the terminal state, as the body already
   did, and scenarios 19 and 20 assert the terminal log wording (the title
-  and tags are not asserted - ntfy is a closed port in the suite).
+  and tags are not asserted - ntfy is a closed port in the suite). The PR #26
+  review follow-ups (Dec 9, 2026) closed that remaining gap and its siblings:
+  scenarios 25 and 26 capture the real push on a one-shot loopback listener
+  and assert on title, tags and body for both the success and terminal
+  branches (CC26-F1); scenario 22 and 23 now count the unparseable-poll
+  warning, pinning warn-once (CC26-F4); the terminal branch's marker clause
+  branches on whether the marker write succeeded, with scenario 19 pinning
+  the written case and scenario 27 the failed-write case (CC26-F3); and the
+  README describes both pushes and the terminal recovery path (CC26-F5).
 - **Lesson:** in a polling loop, enumerate *every* exit before writing it — success,
   transient failure, permanent failure, terminal state, deadline with a known state, and
   deadline with no state ever observed — and give each one accurate wording and a test.
