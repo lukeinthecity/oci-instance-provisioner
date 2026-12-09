@@ -242,7 +242,8 @@ a human was running it against the live remote and reading the output — the bu
   success framing (`OCI Instance Secured`, `tada`) on the terminal branch, and
   the notification-failure log line still read "Instance provisioned" in the
   terminal case; both now branch on the terminal state, as the body already
-  did, and scenarios 19 and 20 assert the terminal wording.
+  did, and scenarios 19 and 20 assert the terminal log wording (the title
+  and tags are not asserted - ntfy is a closed port in the suite).
 - **Lesson:** in a polling loop, enumerate *every* exit before writing it — success,
   transient failure, permanent failure, terminal state, deadline with a known state, and
   deadline with no state ever observed — and give each one accurate wording and a test.
