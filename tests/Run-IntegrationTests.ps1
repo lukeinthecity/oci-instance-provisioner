@@ -6,7 +6,8 @@
 .DESCRIPTION
     Exercises the assembled script end-to-end WITHOUT touching Oracle Cloud or the
     network. The OCI CLI is replaced with a local 'oci.cmd' stub on PATH, and ntfy is
-    pointed at a closed localhost port so a "successful" run never publishes a real push.
+    pointed at a closed localhost port - or, in the capture scenarios, at a one-shot
+    loopback listener - so a run never publishes a real push.
 
     Each scenario runs the real script in a child PowerShell process and asserts on its
     exit code, console output, the success-marker file, and the durable log. The script
@@ -496,6 +497,101 @@ function Invoke-Provisioner([string]$Dir) {
     return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Out = $out }
 }
 
+# Start a one-shot loopback HTTP listener that captures the provisioner's ntfy
+# push. A raw TcpListener in a child process - no http.sys, so no URL-ACL or
+# admin requirement - writes the request's headers and body to a capture file.
+# This is what makes the push itself testable (CC26-F1): every non-capture
+# scenario points ntfy at a closed port, where nothing about the push (body,
+# title, tags) is observable at all.
+function Start-NtfyCapture([string]$Dir) {
+    $capturePath = Join-Path $Dir 'ntfy-capture.txt'
+    $readyPath   = Join-Path $Dir 'ntfy-listener-ready.txt'
+    $listenerScript = Join-Path $Dir 'ntfy-listener.ps1'
+    @'
+param([int]$Port, [string]$CapturePath, [string]$ReadyPath)
+$ErrorActionPreference = 'Stop'
+$listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, $Port)
+$listener.Start()
+Set-Content -Path $ReadyPath -Value $listener.LocalEndpoint.Port -Encoding ASCII
+try {
+    $deadline = (Get-Date).AddSeconds(120)
+    while ((Get-Date) -lt $deadline -and -not $listener.Pending()) { Start-Sleep -Milliseconds 200 }
+    if (-not $listener.Pending()) { exit 2 }
+    $client = $listener.AcceptTcpClient()
+    $stream = $client.GetStream()
+    $reader = New-Object System.IO.StreamReader($stream)
+    $headers = @{}
+    while ($true) {
+        $line = $reader.ReadLine()
+        if ([string]::IsNullOrEmpty($line)) { break }
+        $idx = $line.IndexOf(':')
+        if ($idx -gt 0) { $headers[$line.Substring(0, $idx).Trim()] = $line.Substring($idx + 1).Trim() }
+    }
+    $length = 0
+    if ($headers.ContainsKey('Content-Length')) { $length = [int]$headers['Content-Length'] }
+    $body = ''
+    if ($length -gt 0) {
+        $buf = New-Object char[] $length
+        $read = 0
+        while ($read -lt $length) {
+            $n = $reader.Read($buf, $read, $length - $read)
+            if ($n -le 0) { break }
+            $read += $n
+        }
+        $body = -join $buf
+    }
+    $response = "HTTP/1.1 200 OK`r`nContent-Length: 0`r`nConnection: close`r`n`r`n"
+    $bytes = [System.Text.Encoding]::ASCII.GetBytes($response)
+    $stream.Write($bytes, 0, $bytes.Length)
+    $stream.Flush()
+    $client.Close()
+    @(
+        "Title: $($headers['Title'])"
+        "Tags: $($headers['Tags'])"
+        "Priority: $($headers['Priority'])"
+        "Body: $body"
+    ) | Set-Content -Path $CapturePath -Encoding UTF8
+} finally {
+    $listener.Stop()
+}
+'@ | Set-Content -Path $listenerScript -Encoding ASCII
+    # The listener binds port 0 itself and writes the chosen port into the ready
+    # file, so no other process can take the port between selection and bind.
+    $proc = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$listenerScript`"", 0, "`"$capturePath`"", "`"$readyPath`"") -WindowStyle Hidden -PassThru
+    $readyDeadline = (Get-Date).AddSeconds(15)
+    while (-not (Test-Path $readyPath) -and (Get-Date) -lt $readyDeadline) { Start-Sleep -Milliseconds 250 }
+    if (-not (Test-Path $readyPath)) {
+        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+        throw "ntfy capture listener did not start within 15s"
+    }
+    # The ready file can be visible before its content is flushed, so read it in
+    # a retry loop until the port parses - a single read could race the write.
+    $port = 0
+    $portDeadline = (Get-Date).AddSeconds(5)
+    while ($port -le 0 -and (Get-Date) -lt $portDeadline) {
+        try { $port = [int](Get-Content $readyPath -Raw -ErrorAction Stop).Trim() }
+        catch { Start-Sleep -Milliseconds 250 }
+    }
+    if ($port -le 0) {
+        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+        throw "ntfy capture listener did not report a port"
+    }
+    return [pscustomobject]@{ Port = $port; CapturePath = $capturePath; Process = $proc }
+}
+
+function Wait-NtfyCapture($Capture, [int]$TimeoutSeconds = 15) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while (-not (Test-Path $Capture.CapturePath) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
+    if (Test-Path $Capture.CapturePath) { return (Get-Content $Capture.CapturePath -Raw) }
+    return ''
+}
+
+function Stop-NtfyCapture($Capture) {
+    if ($Capture.Process -and -not $Capture.Process.HasExited) {
+        Stop-Process -Id $Capture.Process.Id -Force -ErrorAction SilentlyContinue
+    }
+}
+
 # ---- run -------------------------------------------------------------------
 if (Test-Path $SandboxRoot) { Remove-Item $SandboxRoot -Recurse -Force }
 New-Item -ItemType Directory -Path $SandboxRoot -Force | Out-Null
@@ -849,6 +945,7 @@ try {
     Assert ($r.Out -notmatch 'Still ''')                          "did NOT log a 'Still ...' timeout warning"
     Assert ($ociArgs -notmatch 'list-vnics')                      "did NOT query the VNIC (no live VNIC on a terminated instance)"
     Assert ($r.Out -match 'Skipping the public IP lookup')        "logged why the IP lookup was skipped"
+    Assert ($r.Out -match 'success marker was already written before the wait') "marker clause states the written case (CC26-F3)"
     Assert ($r.Out -match 'entered a terminal state, and the ntfy notification failed') "ntfy still attempted (best-effort) despite closed port, logged with the terminal wording"
 
     # --- Scenario 20: WaitForRunning, instance TERMINATING => same terminal handling ---
@@ -929,6 +1026,7 @@ try {
     $ociArgs = if (Test-Path (Join-Path $d 'oci_args.txt')) { Get-Content (Join-Path $d 'oci_args.txt') -Raw } else { '' }
     Assert ($r.ExitCode -eq 0)                                    "exits 0"
     Assert ($r.Out -match 'no parseable lifecycle-state')         "warned (once per wait) that the poll output was unparseable"
+    Assert (([regex]::Matches($r.Out, 'no parseable lifecycle-state')).Count -eq 1) "the unparseable warning fired exactly once across repeated garbled polls (CC26-F4)"
     Assert ($r.Out -match "lifecycle state could not be determined after 5s") "logged the undetermined-state message at the deadline"
     Assert ($r.Out -notmatch "Still ''")                          "did NOT log an empty-state 'Still ...' warning"
     Assert ($ociArgs -match 'list-vnics')                         "still attempted the IP lookup after the deadline (best-effort)"
@@ -936,7 +1034,7 @@ try {
     # --- Scenario 23: garbled poll must NOT erase the last parsed state ---
     # First poll parses as PROVISIONING; later polls are exit-0 garbage. The deadline
     # message must report the last parsed state, not "could not be determined".
-    Write-Host "`n[23] WaitForRunning: PROVISIONING then garbled polls => last parsed state survives (~15s)"
+    Write-Host "`n[23] WaitForRunning: PROVISIONING then garbled polls => last parsed state survives (~30s)"
     $d = New-TestDir '23-wait-garbled-after-state'
     New-UnparseableAfterProvisioningOci $d; New-Key $d
     ([ordered]@{
@@ -949,12 +1047,13 @@ try {
         NtfyServer         = 'http://127.0.0.1:1'
         Region             = 'us-ashburn-1'
         WaitForRunning     = $true
-        WaitTimeoutSeconds = 5
+        WaitTimeoutSeconds = 25
     } | ConvertTo-Json) | Set-Content -Path (Join-Path $d 'config.json') -Encoding UTF8
     $r = Invoke-Provisioner $d
     Assert ($r.ExitCode -eq 0)                                    "exits 0"
     Assert ($r.Out -match 'no parseable lifecycle-state')         "warned (once per wait) that a poll output was unparseable"
-    Assert ($r.Out -match "Still 'PROVISIONING' after 5s")        "deadline message kept the last parsed state"
+    Assert (([regex]::Matches($r.Out, 'no parseable lifecycle-state')).Count -eq 1) "the unparseable warning fired exactly once across repeated garbled polls (CC26-F4)"
+    Assert ($r.Out -match "Still 'PROVISIONING' after 25s")       "deadline message kept the last parsed state"
     Assert ($r.Out -notmatch 'could not be determined')           "did NOT claim the state could not be determined"
 
     # --- Scenario 24: list-vnics failure is logged and handled, run still succeeds ---
@@ -983,6 +1082,79 @@ try {
     Assert ($r.Out -match 'Simulated VNIC lookup failure')        "surfaced the CLI's own error text"
     Assert ($r.Out -notmatch 'Public IP:')                        "did NOT claim a public IP"
     Assert ($r.Out -match 'notification failed')                  "ntfy still attempted (best-effort) despite closed port"
+
+    # --- Scenario 25: the success push itself, captured on a loopback listener ---
+    # Every non-capture scenario points ntfy at a closed port, so nothing about
+    # the push was observable (CC26-F1). This captures the real request.
+    Write-Host "`n[25] ntfy capture: success push carries the success title, tags and body"
+    $d = New-TestDir '25-ntfy-success'
+    New-SuccessOci $d; New-Key $d
+    $cap = Start-NtfyCapture $d
+    New-ValidConfig -Dir $d -NtfyServer "http://127.0.0.1:$($cap.Port)"
+    try {
+        $r = Invoke-Provisioner $d
+        $push = Wait-NtfyCapture $cap
+        Assert ($r.ExitCode -eq 0)                                   "exits 0"
+        Assert ($r.Out -match 'Push notification sent')              "the push was accepted by the listener"
+        Assert ($push -match 'Title: OCI Instance Secured')          "push title is the success title"
+        Assert ($push -match 'Tags: tada,cloud')                     "push tags are the success tags"
+        Assert ($push -match 'Body: .*was successfully provisioned') "push body is the success wording"
+    } finally { Stop-NtfyCapture $cap }
+
+    # --- Scenario 26: the terminal push itself, captured on a loopback listener ---
+    # The CC26-F2 fix (title/tags branch on the terminal state) is only pinned if
+    # the request is observable; this is that pin.
+    Write-Host "`n[26] ntfy capture: terminal push carries the not-running title and warning tags"
+    $d = New-TestDir '26-ntfy-terminal'
+    New-TerminatedOci $d; New-Key $d
+    $cap = Start-NtfyCapture $d
+    try {
+        ([ordered]@{
+            CompartmentId      = 'ocid1.tenancy.oc1.aaaareal'
+            SubnetId           = 'ocid1.subnet.oc1.iad.aaaareal'
+            ImageId            = 'ocid1.image.oc1.iad.aaaareal'
+            AvailabilityDomain = 'abCD:US-ASHBURN-AD-1'
+            SshKeyPath         = (Join-Path $d 'key.pub')
+            NtfyTopic          = 'hermetic-test-topic'
+            NtfyServer         = "http://127.0.0.1:$($cap.Port)"
+            Region             = 'us-ashburn-1'
+            WaitForRunning     = $true
+            WaitTimeoutSeconds = 120
+        } | ConvertTo-Json) | Set-Content -Path (Join-Path $d 'config.json') -Encoding UTF8
+        $r = Invoke-Provisioner $d
+        $push = Wait-NtfyCapture $cap
+        Assert ($r.ExitCode -eq 0)                                   "exits 0"
+        Assert ($r.Out -match 'Push notification sent')              "the push was accepted by the listener"
+        Assert ($push -match 'Title: OCI Instance Not Running')      "push title is the terminal title"
+        Assert ($push -match 'Tags: warning,cloud')                 "push tags are the warning tags"
+        Assert ($push -match 'entered TERMINATED and will not reach RUNNING') "push body is the terminal wording"
+    } finally { Stop-NtfyCapture $cap }
+
+    # --- Scenario 27: marker write fails, instance goes terminal => honest log ---
+    # The terminal branch's marker clause used to claim the marker "was already
+    # written" unconditionally (CC26-F3). Point the marker at a path whose parent
+    # directory does not exist so the write fails, and pin the honest wording.
+    Write-Host "`n[27] WaitForRunning: marker write fails + TERMINATED => log states the relaunch risk"
+    $d = New-TestDir '27-marker-write-fails'
+    New-TerminatedOci $d; New-Key $d
+    ([ordered]@{
+        CompartmentId      = 'ocid1.tenancy.oc1.aaaareal'
+        SubnetId           = 'ocid1.subnet.oc1.iad.aaaareal'
+        ImageId            = 'ocid1.image.oc1.iad.aaaareal'
+        AvailabilityDomain = 'abCD:US-ASHBURN-AD-1'
+        SshKeyPath         = (Join-Path $d 'key.pub')
+        NtfyTopic          = 'hermetic-test-topic'
+        NtfyServer         = 'http://127.0.0.1:1'
+        Region             = 'us-ashburn-1'
+        WaitForRunning     = $true
+        WaitTimeoutSeconds = 120
+        SuccessMarkerPath  = (Join-Path $d 'missing-dir\provisioner.success')
+    } | ConvertTo-Json) | Set-Content -Path (Join-Path $d 'config.json') -Encoding UTF8
+    $r = Invoke-Provisioner $d
+    Assert ($r.ExitCode -eq 0)                                    "exits 0 (the launch itself was confirmed)"
+    Assert ($r.Out -match 'Could not write success marker')       "logged the marker write failure"
+    Assert ($r.Out -match 'success marker could not be written before the wait') "marker clause states the unwritten case"
+    Assert ($r.Out -notmatch 'success marker was already written') "did NOT claim the marker was written"
 }
 finally {
     Remove-Item $SandboxRoot -Recurse -Force -ErrorAction SilentlyContinue
