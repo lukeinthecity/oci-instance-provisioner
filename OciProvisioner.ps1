@@ -581,22 +581,31 @@ $($Response.Trim())
                 } else {
                     "Oracle Cloud ARM instance '$DisplayName' was successfully provisioned. Check your OCI console."
                 }
+                # The title and tags are what a phone shows first, so the terminal
+                # push must not wear the success framing either (CC26-F2).
+                $PushTitle = if ($instanceTerminal) { 'OCI Instance Not Running' } else { 'OCI Instance Secured' }
+                $PushTags  = if ($instanceTerminal) { 'warning,cloud' } else { 'tada,cloud' }
                 $NotificationParams = @{
                     Uri     = "$NtfyServer/$($Config.NtfyTopic)"
                     Method  = 'Post'
                     Body    = $PushBody
                     Headers = @{
-                        'Title'    = 'OCI Instance Secured'
+                        'Title'    = $PushTitle
                         'Priority' = 'high'
-                        'Tags'     = 'tada,cloud'
+                        'Tags'     = $PushTags
                     }
                 }
                 Invoke-RestMethod @NotificationParams | Out-Null
                 Write-Log -Path $LogPath -Level INFO -Message "Push notification sent to ntfy topic '$($Config.NtfyTopic)'."
             }
             catch {
-                # A failed notification must not mask a successful provision.
-                Write-Log -Path $LogPath -Level WARN -Message "Instance provisioned, but ntfy notification failed: $($_.Exception.Message)"
+                # A failed notification must not mask the outcome.
+                $NotifyFailMessage = if ($instanceTerminal) {
+                    "Instance entered a terminal state, and the ntfy notification failed: $($_.Exception.Message)"
+                } else {
+                    "Instance provisioned, but ntfy notification failed: $($_.Exception.Message)"
+                }
+                Write-Log -Path $LogPath -Level WARN -Message $NotifyFailMessage
             }
 
             $launched = $true

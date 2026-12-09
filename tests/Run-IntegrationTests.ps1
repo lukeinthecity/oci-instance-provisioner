@@ -849,7 +849,7 @@ try {
     Assert ($r.Out -notmatch 'Still ''')                          "did NOT log a 'Still ...' timeout warning"
     Assert ($ociArgs -notmatch 'list-vnics')                      "did NOT query the VNIC (no live VNIC on a terminated instance)"
     Assert ($r.Out -match 'Skipping the public IP lookup')        "logged why the IP lookup was skipped"
-    Assert ($r.Out -match 'notification failed')                  "ntfy still attempted (best-effort) despite closed port"
+    Assert ($r.Out -match 'entered a terminal state, and the ntfy notification failed') "ntfy still attempted (best-effort) despite closed port, logged with the terminal wording"
 
     # --- Scenario 20: WaitForRunning, instance TERMINATING => same terminal handling ---
     # Scenario 19 covers TERMINATED; this covers the other arm of the terminal
@@ -877,7 +877,7 @@ try {
     Assert ($getCalls -eq 1)                                      "stopped polling on the first terminal poll (got $getCalls)"
     Assert ($ociArgs -notmatch 'list-vnics')                      "did NOT query the VNIC (no live VNIC on a terminating instance)"
     Assert ($r.Out -match 'success marker was already written')   "noted the success marker was already written, so the task will not relaunch"
-    Assert ($r.Out -match 'notification failed')                  "ntfy still attempted (best-effort) despite closed port"
+    Assert ($r.Out -match 'entered a terminal state, and the ntfy notification failed') "ntfy still attempted (best-effort) despite closed port, logged with the terminal wording"
 
     # --- Scenario 21: WaitForRunning, every poll fails => "could not be determined" ---
     # The strongest form of the transient-failure guarantee: no poll ever succeeds, so
