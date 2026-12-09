@@ -289,14 +289,14 @@ oci-instance-provisioner/
 ## Tests
 
 A hermetic integration suite mocks the OCI CLI and points notifications at a closed local
-port, so it never touches Oracle Cloud or the network. Run it any time:
+port or a one-shot loopback listener, so it never touches Oracle Cloud or the network. Run it any time:
 
 ```powershell
 .\tests\Run-IntegrationTests.ps1
 ```
 
 It covers the config gate, placeholder detection, idempotency, the success path (including
-the stderr-handling fix), the failure → backoff path, every wait-for-RUNNING exit (RUNNING,
+the stderr-handling fix), the failure → backoff path, the wait-for-RUNNING exits (RUNNING,
 timeout with and without a parsed state, both terminal states, failing polls, unparseable
 polls, a failing VNIC lookup, and a failed success-marker write), and the ntfy push itself —
 two scenarios capture the real request on a loopback listener and assert on its title, tags
@@ -318,7 +318,7 @@ and body. It exits non-zero on any failure, so it drops cleanly into CI.
 | `FileNotFoundError: ...oci_api_key.pem` even though `OciCliConfigPath` is right | The `key_file` entry **inside** `.oci\config` still points at the old location — it isn't updated by moving the directory. |
 | `SSH public key not found at ...` after moving the folder | Update `SshKeyPath` in `config.json` to the new absolute path. |
 | No ntfy push but instance created | Confirm you subscribed to the **same** topic string; check the log for the warning line. |
-| Push titled *"OCI Instance Not Running"* / log says the instance entered a terminal state | The instance launched, then terminated before reaching RUNNING. The success marker was still written, so the Scheduled Task will not relaunch on its own. Clean up in the OCI console; to try again, delete `provisioner.success` next to the script and re-run. |
+| Push titled *"OCI Instance Not Running"* / log says the instance entered a terminal state | The instance launched, then terminated before reaching RUNNING. The success marker is normally still written, so the Scheduled Task will not relaunch on its own — unless the log says the marker could not be written, in which case it may relaunch. Clean up in the OCI console; to try again, delete `provisioner.success` next to the script and re-run. |
 
 ## Lessons learned
 

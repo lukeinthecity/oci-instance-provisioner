@@ -504,18 +504,15 @@ function Invoke-Provisioner([string]$Dir) {
 # scenario points ntfy at a closed port, where nothing about the push (body,
 # title, tags) is observable at all.
 function Start-NtfyCapture([string]$Dir) {
-    $tcp = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
-    $tcp.Start()
-    $port = $tcp.LocalEndpoint.Port
-    $tcp.Stop()
     $capturePath = Join-Path $Dir 'ntfy-capture.txt'
     $readyPath   = Join-Path $Dir 'ntfy-listener-ready.txt'
     $listenerScript = Join-Path $Dir 'ntfy-listener.ps1'
     @'
 param([int]$Port, [string]$CapturePath, [string]$ReadyPath)
+$ErrorActionPreference = 'Stop'
 $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, $Port)
 $listener.Start()
-Set-Content -Path $ReadyPath -Value 'ready' -Encoding ASCII
+Set-Content -Path $ReadyPath -Value $listener.LocalEndpoint.Port -Encoding ASCII
 try {
     $deadline = (Get-Date).AddSeconds(120)
     while ((Get-Date) -lt $deadline -and -not $listener.Pending()) { Start-Sleep -Milliseconds 200 }
@@ -558,9 +555,16 @@ try {
     $listener.Stop()
 }
 '@ | Set-Content -Path $listenerScript -Encoding ASCII
-    $proc = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$listenerScript`"", $port, "`"$capturePath`"", "`"$readyPath`"") -WindowStyle Hidden -PassThru
+    # The listener binds port 0 itself and writes the chosen port into the ready
+    # file, so no other process can take the port between selection and bind.
+    $proc = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$listenerScript`"", 0, "`"$capturePath`"", "`"$readyPath`"") -WindowStyle Hidden -PassThru
     $readyDeadline = (Get-Date).AddSeconds(15)
     while (-not (Test-Path $readyPath) -and (Get-Date) -lt $readyDeadline) { Start-Sleep -Milliseconds 250 }
+    if (-not (Test-Path $readyPath)) {
+        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+        throw "ntfy capture listener did not start within 15s"
+    }
+    $port = [int](Get-Content $readyPath -Raw).Trim()
     return [pscustomobject]@{ Port = $port; CapturePath = $capturePath; Process = $proc }
 }
 
@@ -1019,7 +1023,7 @@ try {
     # --- Scenario 23: garbled poll must NOT erase the last parsed state ---
     # First poll parses as PROVISIONING; later polls are exit-0 garbage. The deadline
     # message must report the last parsed state, not "could not be determined".
-    Write-Host "`n[23] WaitForRunning: PROVISIONING then garbled polls => last parsed state survives (~15s)"
+    Write-Host "`n[23] WaitForRunning: PROVISIONING then garbled polls => last parsed state survives (~30s)"
     $d = New-TestDir '23-wait-garbled-after-state'
     New-UnparseableAfterProvisioningOci $d; New-Key $d
     ([ordered]@{
@@ -1032,13 +1036,13 @@ try {
         NtfyServer         = 'http://127.0.0.1:1'
         Region             = 'us-ashburn-1'
         WaitForRunning     = $true
-        WaitTimeoutSeconds = 5
+        WaitTimeoutSeconds = 20
     } | ConvertTo-Json) | Set-Content -Path (Join-Path $d 'config.json') -Encoding UTF8
     $r = Invoke-Provisioner $d
     Assert ($r.ExitCode -eq 0)                                    "exits 0"
     Assert ($r.Out -match 'no parseable lifecycle-state')         "warned (once per wait) that a poll output was unparseable"
     Assert (([regex]::Matches($r.Out, 'no parseable lifecycle-state')).Count -eq 1) "the unparseable warning fired exactly once across repeated garbled polls (CC26-F4)"
-    Assert ($r.Out -match "Still 'PROVISIONING' after 5s")        "deadline message kept the last parsed state"
+    Assert ($r.Out -match "Still 'PROVISIONING' after 20s")       "deadline message kept the last parsed state"
     Assert ($r.Out -notmatch 'could not be determined')           "did NOT claim the state could not be determined"
 
     # --- Scenario 24: list-vnics failure is logged and handled, run still succeeds ---
