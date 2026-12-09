@@ -564,7 +564,18 @@ try {
         Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
         throw "ntfy capture listener did not start within 15s"
     }
-    $port = [int](Get-Content $readyPath -Raw).Trim()
+    # The ready file can be visible before its content is flushed, so read it in
+    # a retry loop until the port parses - a single read could race the write.
+    $port = 0
+    $portDeadline = (Get-Date).AddSeconds(5)
+    while ($port -le 0 -and (Get-Date) -lt $portDeadline) {
+        try { $port = [int](Get-Content $readyPath -Raw -ErrorAction Stop).Trim() }
+        catch { Start-Sleep -Milliseconds 250 }
+    }
+    if ($port -le 0) {
+        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+        throw "ntfy capture listener did not report a port"
+    }
     return [pscustomobject]@{ Port = $port; CapturePath = $capturePath; Process = $proc }
 }
 
@@ -1036,13 +1047,13 @@ try {
         NtfyServer         = 'http://127.0.0.1:1'
         Region             = 'us-ashburn-1'
         WaitForRunning     = $true
-        WaitTimeoutSeconds = 20
+        WaitTimeoutSeconds = 25
     } | ConvertTo-Json) | Set-Content -Path (Join-Path $d 'config.json') -Encoding UTF8
     $r = Invoke-Provisioner $d
     Assert ($r.ExitCode -eq 0)                                    "exits 0"
     Assert ($r.Out -match 'no parseable lifecycle-state')         "warned (once per wait) that a poll output was unparseable"
     Assert (([regex]::Matches($r.Out, 'no parseable lifecycle-state')).Count -eq 1) "the unparseable warning fired exactly once across repeated garbled polls (CC26-F4)"
-    Assert ($r.Out -match "Still 'PROVISIONING' after 20s")       "deadline message kept the last parsed state"
+    Assert ($r.Out -match "Still 'PROVISIONING' after 25s")       "deadline message kept the last parsed state"
     Assert ($r.Out -notmatch 'could not be determined')           "did NOT claim the state could not be determined"
 
     # --- Scenario 24: list-vnics failure is logged and handled, run still succeeds ---
