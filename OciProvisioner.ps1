@@ -419,6 +419,10 @@ $($Response.Trim())
             # already provisioned at this point, so a wait/lookup hiccup must NOT undo the success
             # logged above or block the notification that follows.
             $publicIp = $null
+            # Initialised here (not only inside the wait block) so the notification block
+            # below can safely test them under StrictMode when WaitForRunning is off.
+            $instanceTerminal = $false
+            $lifecycleState   = ''
             if ($WaitForRunning) {
                 try {
                     $instanceOcid = [regex]::Match($Response, 'ocid1\.instance\.oc1[a-z0-9\.\-]+').Value
@@ -458,7 +462,10 @@ $($Response.Trim())
                         # public IP from both the log and the push (a lookup that, before the
                         # poll loop existed, always ran). A failed poll also leaves
                         # $lifecycleState alone, so the last state actually parsed is what the
-                        # timeout warning reports.
+                        # timeout warning reports. The same rule covers a SUCCESSFUL poll
+                        # whose output does not parse: the state is read into a temporary
+                        # first and only assigned when a value was actually found, so a
+                        # garbled response cannot erase the last parsed state either.
                         #
                         # TERMINATING / TERMINATED are the one case worth stopping early for.
                         # OCI has no ERROR lifecycle state; an instance that will never reach
@@ -470,6 +477,7 @@ $($Response.Trim())
                         $waitDeadline     = (Get-Date).AddSeconds($WaitTimeoutSeconds)
                         $lifecycleState   = ''
                         $instanceTerminal = $false
+                        $unparseableWarned = $false
                         while ($true) {
                             $getOut = & {
                                 $ErrorActionPreference = 'Continue'
@@ -482,7 +490,19 @@ $($Response.Trim())
                                 Write-Log -Path $LogPath -Level WARN -Message "oci compute instance get failed while waiting for RUNNING (exit code $getExitCode); treating it as transient and continuing to poll: $($getOut.Trim())"
                             }
                             else {
-                                $lifecycleState = [regex]::Match($getOut, '"lifecycle-state"\s*:\s*"([^"]+)"').Groups[1].Value
+                                # Parse into a temporary and assign ONLY on a hit: an exit-0
+                                # response with no parseable lifecycle-state must not erase
+                                # the last state actually parsed (see the loop comment above).
+                                $parsedState = [regex]::Match($getOut, '"lifecycle-state"\s*:\s*"([^"]+)"').Groups[1].Value
+                                if ($parsedState) {
+                                    $lifecycleState = $parsedState
+                                }
+                                elseif (-not $unparseableWarned) {
+                                    # Warn once per wait, not once per poll: a persistently
+                                    # garbled response would otherwise spam the log every 15s.
+                                    $unparseableWarned = $true
+                                    Write-Log -Path $LogPath -Level WARN -Message "oci compute instance get succeeded but its output had no parseable lifecycle-state; keeping the last known state and continuing to poll (this warning is logged once per wait)."
+                                }
                                 if ($lifecycleState -eq 'RUNNING') {
                                     Write-Log -Path $LogPath -Level INFO -Message "Instance $instanceOcid is RUNNING."
                                     break
@@ -512,7 +532,7 @@ $($Response.Trim())
                             # No live VNIC on a terminating/terminated instance, so there is no
                             # public IP to resolve. Still best-effort: no throw, and the
                             # notification below goes out without an IP.
-                            Write-Log -Path $LogPath -Level WARN -Message "Skipping the public IP lookup: the instance is '$lifecycleState', so it has no live VNIC to resolve an address from."
+                            Write-Log -Path $LogPath -Level WARN -Message "Skipping the public IP lookup: the instance is '$lifecycleState', so it has no live VNIC to resolve an address from. The success marker was already written before the wait, so the Scheduled Task will not relaunch and provision another instance; delete the marker and re-run only if you intend to try again."
                         }
                         else {
                             # Resolve the public IP from the primary VNIC. Deliberately avoid a
@@ -552,7 +572,11 @@ $($Response.Trim())
             # 🔔 NTFY PUSH NOTIFICATION (Refactoring Target #4)
             # Build the URI by interpolating the topic via a subexpression $(...) — no stray $.
             try {
-                $PushBody = if ($publicIp) {
+                $PushBody = if ($instanceTerminal) {
+                    # Launched, then went terminal before RUNNING: the generic success
+                    # wording below would claim a usable instance exists when it does not.
+                    "Oracle Cloud ARM instance '$DisplayName' was provisioned, then entered $lifecycleState and will not reach RUNNING - check your OCI console."
+                } elseif ($publicIp) {
                     "Oracle Cloud ARM instance '$DisplayName' is up - public IP $publicIp"
                 } else {
                     "Oracle Cloud ARM instance '$DisplayName' was successfully provisioned. Check your OCI console."

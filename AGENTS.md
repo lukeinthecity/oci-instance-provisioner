@@ -94,7 +94,12 @@ pass. Preserve them:
     inner quotes would hit the same stripping trap as #9). A failed poll is transient: it is
     logged as a WARN and polling continues until the deadline — never a `throw`, which would
     skip the IP lookup. `TERMINATING`/`TERMINATED` (OCI has no ERROR state) stop the wait at
-    once, are reported as terminal rather than as a timeout, and skip the IP lookup. Splatting a second array (e.g.
+    once, are reported as terminal rather than as a timeout, and skip the IP lookup; the
+    terminal case also gets a distinct ntfy push body, not the generic "successfully
+    provisioned" wording. An exit-0 poll whose output has no parseable `lifecycle-state`
+    must not erase the last parsed state: parse into a temporary, assign only on a hit, and
+    warn once per wait — the deadline then reports the last parsed state, or the distinct
+    "lifecycle state could not be determined" message when no state was ever parsed. Splatting a second array (e.g.
     `@regionArgs`) into the MIDDLE of a native call silently drops everything after it, so
     `--region` is folded into one full array (`$GetArgs`/`$VnicArgs`) and splatted once — same
     shape as `$LaunchArgs`. The whole wait/IP block has its OWN inner `try/catch`: without it, an
