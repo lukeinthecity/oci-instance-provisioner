@@ -81,7 +81,7 @@ Unregister-ScheduledTask -TaskName 'OCI-Instance-Provisioner' -Confirm:$false
 |---------|--------------------|
 | `The OCI CLI ('oci') was not found on PATH` | Install the OCI CLI and reopen your shell. |
 | `config.json could not be parsed as valid JSON` | Check for trailing commas / unescaped backslashes in paths (use `\\`). |
-| `AvailabilityDomain ... is missing its tenancy prefix` | Use the **full** AD name (e.g. `Uocm:US-ASHBURN-AD-1`) from `oci iam availability-domain list`. |
+| `AvailabilityDomain ... is missing its tenancy prefix` | Use the **full** AD name (e.g. `abCD:US-ASHBURN-AD-1`) from `oci iam availability-domain list`. |
 | Loops forever with `Out of host capacity` | Working as intended — capacity is genuinely unavailable. Leave it running. |
 | **Aborts** with a "permanent error" (auth / not-found / quota / invalid request) | Not a capacity issue — the script now fails fast and prints the real CLI error. Fix the config and re-run. |
 | Aborts citing the Always Free A1 limit | You already have an A1 instance (cap is 2 OCPU / 12 GB per tenancy). Terminate it, or lower `Ocpus`/`MemoryInGBs`. |

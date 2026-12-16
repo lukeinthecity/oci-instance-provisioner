@@ -50,7 +50,7 @@ a human was running it against the live remote and reading the output — the bu
 
 ### 2. Bare `AvailabilityDomain` → 404 on every attempt
 - **Symptom:** would have looped forever once the shape-config bug was cleared.
-- **Root cause:** OCI AD names carry a tenancy-specific prefix (e.g. `Uocm:US-ASHBURN-AD-1`). The
+- **Root cause:** OCI AD names carry a tenancy-specific prefix (e.g. `abCD:US-ASHBURN-AD-1`). The
   bare `US-ASHBURN-AD-1` is never valid; the API rejects it with `404 NotAuthorizedOrNotFound`.
   The prefix is assigned per-tenancy and is **not** derivable — you must look it up.
 - **Fix:** a preflight that rejects any AD without a colon and prints the exact lookup command
@@ -141,9 +141,9 @@ a human was running it against the live remote and reading the output — the bu
   doesn't.
 
 ### 8. Moving the repo folder left a credential error that would have retried forever
-- **Symptom:** the repo was moved to `C:\Users\lukes\Workshop\oci-instance-provisioner`, with
+- **Symptom:** the repo was moved to `C:\Users\you\Workshop\oci-instance-provisioner`, with
   `.oci` and `.ssh` moved inside it. Restarting produced
-  `Get-Acl : Cannot find path 'C:\Users\lukes\.oci\config' because it does not exist` — naming
+  `Get-Acl : Cannot find path 'C:\Users\you\.oci\config' because it does not exist` — naming
   the **old home-directory path** nobody had touched — followed by
   `FileNotFoundError: [Errno 2] No such file or directory: '...\.oci\oci_api_key.pem'`.
 - **Root cause:** three separate absolute paths have to move together, and they live in **two

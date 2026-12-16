@@ -293,7 +293,7 @@ if (-not (Test-Path -LiteralPath $Config.SshKeyPath -PathType Leaf)) {
     Exit-Fatal "SSH public key not found at '$($Config.SshKeyPath)' (config.SshKeyPath). Point this at your .pub key."
 }
 
-# Every Availability Domain must carry its tenancy-specific prefix (e.g. 'Uocm:US-ASHBURN-AD-1').
+# Every Availability Domain must carry its tenancy-specific prefix (e.g. 'abCD:US-ASHBURN-AD-1').
 # A bare 'US-ASHBURN-AD-1' is never valid: the API rejects it (404) on EVERY attempt, which the
 # backoff loop would otherwise mistake for transient capacity and retry forever. Check each one
 # (works whether AvailabilityDomain is a single string or a list).
@@ -301,7 +301,7 @@ foreach ($ad in $AvailabilityDomains) {
     if ($ad -notmatch ':') {
         Exit-Fatal @"
 AvailabilityDomain '$ad' is missing its tenancy prefix.
-Real OCI AD names look like 'Uocm:US-ASHBURN-AD-1' (the prefix is assigned per-tenancy and
+Real OCI AD names look like 'abCD:US-ASHBURN-AD-1' (the prefix is assigned per-tenancy and
 is NOT derivable). Get the exact value(s) with:
   oci iam availability-domain list --compartment-id $($Config.CompartmentId) --query "data[].name" --raw-output
 then paste them verbatim into config.json (AvailabilityDomain).
