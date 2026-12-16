@@ -9,7 +9,7 @@ A resilient PowerShell utility that automatically grabs an Oracle Cloud **Always
 
 > **Status:** working and in daily use. The maintainer runs this exact code as a background
 > Scheduled Task hunting an A1.Flex in a capacity-starved region; the loop, the backoff, and
-> the notifications below are exercised continuously, not just tested. Tagged releases to
+> the notifications are exercised continuously, not just tested. Tagged releases to
 > v1.1.0; `main` is the running build.
 
 ## Why this exists
@@ -32,7 +32,7 @@ the instant it succeeds.
 ## Features
 
 - **Zero secrets in code** — all infrastructure parameters live in a git-ignored `config.json`.
-- **Strict success validation** — only exits when the response contains a genuine `ocid1.instance.oc1…` OCID; every other outcome (including non-zero CLI exit codes) is retried.
+- **Strict success validation** — only exits when the response contains a genuine `ocid1.instance.oc1…` OCID; capacity and other transient outcomes are retried; usage, credential, and permanent API errors abort with a clear message.
 - **Randomized jitter backoff** — configurable base delay plus random pad, to spread out retries.
 - **Push notifications** — fires an unauthenticated ntfy.sh push on success.
 - **Survives reboots** — ships with a helper to register it as a Scheduled Task (as your own user or SYSTEM).

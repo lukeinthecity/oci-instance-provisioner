@@ -19,7 +19,7 @@ id_ed25519
 *_ed25519
 
 # Whole credential directories, for the setup where ~/.oci and ~/.ssh are kept
-# alongside the script instead of under the user profile (see README). The key
+# alongside the script instead of under the user profile (see docs/configuration.md). The key
 # files themselves are already covered above, but .oci/config is NOT a key and
 # would otherwise be committed: it carries the tenancy OCID, user OCID, and API
 # key fingerprint. Public keys and known_hosts aren't secret, but there's no

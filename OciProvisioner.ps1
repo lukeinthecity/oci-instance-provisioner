@@ -128,7 +128,7 @@ Configuration file not found: $ConfigPath
 This tool will not run without a local config.json.
   1. Copy the template:   Copy-Item .\config.json.example .\config.json
   2. Fill in your OCI infrastructure OCIDs and SSH key path.
-See README.md for how to retrieve each value.
+See docs/configuration.md for how to retrieve each value.
 "@
 }
 
@@ -286,7 +286,7 @@ if (-not [string]::IsNullOrWhiteSpace($OciCliConfigPath)) {
 }
 
 if (-not (Get-Command -Name 'oci' -ErrorAction SilentlyContinue)) {
-    Exit-Fatal "The OCI CLI ('oci') was not found on PATH. Install it and run 'oci setup config' first. See README.md."
+    Exit-Fatal "The OCI CLI ('oci') was not found on PATH. Install it and run 'oci setup config' first. See docs/configuration.md."
 }
 
 if (-not (Test-Path -LiteralPath $Config.SshKeyPath -PathType Leaf)) {
@@ -682,7 +682,7 @@ directory needs all of them updated together:
   - .oci\config -> the 'key_file' entry inside it (INI: single backslashes). Moving the
     directory does NOT rewrite this, so it still points at the old location.
   - config.json -> "SshKeyPath": absolute path to your .pub key.
-See the "Keeping .oci and .ssh next to the script" section of README.md for the full walkthrough.
+See the "Keeping .oci and .ssh next to the script" section of docs/configuration.md for the full walkthrough.
 A moved private key can also inherit Windows ACLs the CLI rejects; check with
 'Get-Acl <key> | Format-List'.
 

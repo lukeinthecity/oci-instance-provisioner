@@ -12,7 +12,7 @@ Cloud **Always Free** Ampere A1 (ARM) instance, retrying with a randomized jitte
 until capacity is available, then fires an ntfy.sh push on success. It is designed to run
 unattended — interactively, or as a startup Scheduled Task (current user or SYSTEM).
 
-Current state: a clean, configurable, **tested**, **public** repo — `v1.0.0` released. Secrets
+Current state: a clean, configurable, **tested**, **public** repo — `v1.1.0` released. Secrets
 are fully decoupled into a git-ignored `config.json`. CI, linting, secret scanning, Dependabot,
 and branch protection on `main` are all live (see **CI, security & repo governance** below).
 
@@ -25,6 +25,8 @@ and branch protection on `main` are all live (see **CI, security & repo governan
 | `config.json.example` | Blueprint; copied to `config.json` (ignored by git) |
 | `tests/Run-IntegrationTests.ps1` | Hermetic end-to-end tests (mock `oci`, no network) |
 | `docs/TEST-FLIGHT-NOTES.md` | Living lessons-learned runbook — **read this first** (see Conventions) |
+| `docs/configuration.md` | Prerequisites, setup, and the full configuration reference (split from README, PR #28) |
+| `docs/operations.md` | Usage, notifications, and troubleshooting (split from README, PR #28) |
 | `.github/workflows/ci.yml` | CI: three required jobs — tests, PSScriptAnalyzer, gitleaks |
 | `PSScriptAnalyzerSettings.psd1` | Lint ruleset consumed by the CI lint job |
 | `.github/dependabot.yml` | Weekly `github-actions` dependency updates |
@@ -176,7 +178,7 @@ Everything here shipped during the go-public pass. An agent working on this repo
   hand-edit action versions unless fixing a break.
 - **Vulnerability disclosure** goes through GitHub's private vulnerability reporting (Security tab),
   documented in `SECURITY.md` — no personal email in tracked files.
-- **Releases:** `v1.0.0` is tagged. Only cut a new tag when the **provisioning logic itself** changes
+- **Releases:** `v1.1.0` is the latest tag. Only cut a new tag when the **provisioning logic itself** changes
   (`OciProvisioner.ps1` / `Register-ScheduledTask.ps1`); docs/CI/meta changes ride along on `main`
   without a release.
 
