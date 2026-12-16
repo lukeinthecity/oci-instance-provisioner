@@ -1,5 +1,5 @@
 {
-  "_comment": "Copy this file to 'config.json' (same folder) and replace every value. config.json is git-ignored and never published. See README.md for how to obtain each OCID.",
+  "_comment": "Copy this file to 'config.json' (same folder) and replace every value. config.json is git-ignored and never published. See docs/configuration.md for how to obtain each OCID.",
 
   "CompartmentId": "ocid1.tenancy.oc1..REPLACE_ME",
   "SubnetId": "ocid1.subnet.oc1.REGION.REPLACE_ME",

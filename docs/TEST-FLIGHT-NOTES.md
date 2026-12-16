@@ -251,7 +251,7 @@ a human was running it against the live remote and reading the output — the bu
   warning, pinning warn-once (CC26-F4); the terminal branch's marker clause
   branches on whether the marker write succeeded, with scenario 19 pinning
   the written case and scenario 27 the failed-write case (CC26-F3); and the
-  README describes both pushes and the terminal recovery path (CC26-F5).
+  docs/operations.md describes both pushes and the terminal recovery path (CC26-F5).
 - **Lesson:** in a polling loop, enumerate *every* exit before writing it — success,
   transient failure, permanent failure, terminal state, deadline with a known state, and
   deadline with no state ever observed — and give each one accurate wording and a test.
